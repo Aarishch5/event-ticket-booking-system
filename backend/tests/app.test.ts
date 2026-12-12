@@ -3,7 +3,7 @@ import 'dotenv/config';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import test, { type TestContext } from 'node:test';
 import bcrypt from 'bcrypt';
 import express, { type Express } from 'express';
@@ -204,7 +204,7 @@ test('authentication and admin access', async (context) => {
   });
 });
 
-test('user registration and login', async (context) => {
+test('database and authentication', async (context) => {
   const schema = `test_${randomUUID().replaceAll('-', '')}`;
   const client = new Client();
   await client.connect();
@@ -226,11 +226,12 @@ test('user registration and login', async (context) => {
 
   await client.query(`CREATE SCHEMA "${schema}"`);
   await client.query(`SET search_path TO "${schema}"`);
-  const migration = await readFile(
-    new URL('../migrations/001_created_users_table.up.sql', import.meta.url),
-    'utf8',
-  );
-  await client.query(migration);
+  const migrations = new URL('../migrations/', import.meta.url);
+  const files = (await readdir(migrations)).filter((file) => file.endsWith('.up.sql')).sort();
+
+  for (const file of files) {
+    await client.query(await readFile(new URL(file, migrations), 'utf8'));
+  }
   process.env.PGOPTIONS = `-c search_path=${schema}`;
 
   const url = await startServer(app, context);
@@ -382,5 +383,68 @@ test('user registration and login', async (context) => {
     const claims = jwt.verify(body.token, process.env.JWT_SECRET!, { algorithms: ['HS256'] });
     assert(typeof claims === 'object');
     assert.equal(claims.role, 'admin');
+  });
+
+  const admin = await client.query('SELECT id FROM users WHERE email = $1', ['aarish@example.com']);
+
+  function createEvent(code: string, price = '250.50', total = 100, available = total) {
+    return client.query(
+      `INSERT INTO events (
+         event_code, name, venue, category, starts_at,
+         ticket_price, total_seats, seats_available, created_by
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       RETURNING *`,
+      [code, 'Tech Conference', 'Delhi', 'conference', '2030-01-01T10:00:00Z',
+        price, total, available, admin.rows[0].id],
+    );
+  }
+
+  await context.test('stores event details and preserves rows when the migration is rerun', async () => {
+    const result = await createEvent('CONF-2030');
+    const event = result.rows[0];
+
+    assert.match(event.id, /^[0-9a-f-]{36}$/);
+    assert.equal(event.ticket_price, '250.50');
+    assert.equal(event.total_seats, 100);
+    assert.equal(event.seats_available, 100);
+    assert.equal(event.starts_at.toISOString(), '2030-01-01T10:00:00.000Z');
+    assert(event.created_at instanceof Date);
+    assert(event.updated_at instanceof Date);
+    assert.equal(event.deleted_at, null);
+
+    await client.query(await readFile(new URL('002_created_events_table.up.sql', migrations), 'utf8'));
+    const saved = await client.query('SELECT * FROM events WHERE id = $1', [event.id]);
+    assert.deepEqual(saved.rows[0], event);
+  });
+
+  await context.test('rejects duplicate event codes on creation and update', async () => {
+    await assert.rejects(createEvent('conf-2030'), { code: '23505' });
+
+    const result = await createEvent('SECOND-EVENT');
+    await assert.rejects(
+      client.query('UPDATE events SET event_code = $1 WHERE id = $2', ['Conf-2030', result.rows[0].id]),
+      { code: '23505' },
+    );
+  });
+
+  await context.test('rejects invalid prices, seat counts and missing creators', async () => {
+    for (const [price, total, available] of [
+      ['-1.00', 100, 100],
+      ['10.00', -1, 0],
+      ['10.00', 100, -1],
+      ['10.00', 100, 101],
+    ] as const) {
+      await assert.rejects(createEvent('INVALID', price, total, available), { code: '23514' });
+    }
+
+    await assert.rejects(createEvent('FRACTIONAL', '10.00', 1.5, 1), { code: '22P02' });
+    await assert.rejects(
+      client.query('UPDATE events SET created_by = $1 WHERE event_code = $2', [randomUUID(), 'CONF-2030']),
+      { code: '23503' },
+    );
+
+    const result = await createEvent('FREE-EVENT', '0.00', 0, 0);
+    assert.equal(result.rows[0].ticket_price, '0.00');
+    assert.equal(result.rows[0].seats_available, 0);
   });
 });
