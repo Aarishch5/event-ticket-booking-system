@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { runner } from 'node-pg-migrate';
+
 import { pool } from './pool.js';
 
 export async function migrateUp() {

@@ -1,4 +1,5 @@
 import 'dotenv/config';
+
 import { app } from './app.js';
 import { getConfig } from './config/env.js';
 import { pool } from './db/pool.js';
@@ -21,7 +22,11 @@ try {
     console.log(`Server listening on port ${port}`);
   });
 } catch (error) {
-  console.error('Failed to start server:', error instanceof Error ? error.message : error);
+  console.error(
+    'Failed to start server:',
+    error instanceof Error ? error.message : error,
+  );
+
   await pool.end();
   process.exitCode = 1;
 }
