@@ -1,6 +1,8 @@
 import type { Request, Response, NextFunction } from 'express';
 import { ZodError } from 'zod';
 
+import { AppError } from '../utils/app-error.js';
+
 export function errorHandler(
   error: unknown,
   req: Request,
@@ -9,6 +11,11 @@ export function errorHandler(
 ) {
   if (res.headersSent) {
     next(error);
+    return;
+  }
+
+  if (error instanceof AppError) {
+    res.status(error.statusCode).json({ message: error.message });
     return;
   }
 

@@ -1,6 +1,7 @@
 export function getConfig(env: NodeJS.ProcessEnv = process.env) {
   const portValue = env.PORT ?? '3000';
   const port = Number(portValue);
+  const jwtSecret = env.JWT_SECRET;
 
   if (
     !/^\d+$/.test(portValue) ||
@@ -11,5 +12,9 @@ export function getConfig(env: NodeJS.ProcessEnv = process.env) {
     throw new Error('PORT must be an integer between 1 and 65535');
   }
 
-  return { port };
+  if (!jwtSecret) {
+    throw new Error('JWT_SECRET is required');
+  }
+
+  return { port, jwtSecret };
 }

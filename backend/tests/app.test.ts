@@ -1,10 +1,18 @@
+import 'dotenv/config';
+
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import test, { type TestContext } from 'node:test';
+import bcrypt from 'bcrypt';
 import express, { type Express } from 'express';
+import jwt from 'jsonwebtoken';
+import { Client } from 'pg';
 import { z } from 'zod';
 
 import { app } from '../src/app.js';
+import { pool } from '../src/db/pool.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
 import { validate } from '../src/middleware/validate.js';
 
@@ -106,4 +114,118 @@ test('unexpected errors do not expose internal details', async (context) => {
 
   assert.equal(response.status, 500);
   assert.deepEqual(await response.json(), { message: 'Internal server error' });
+});
+
+test('user registration', async (context) => {
+  const schema = `test_${randomUUID().replaceAll('-', '')}`;
+  const client = new Client();
+  await client.connect();
+
+  const previousOptions = process.env.PGOPTIONS;
+  context.after(async () => {
+    await pool.end();
+    try {
+      await client.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    } finally {
+      await client.end();
+      if (previousOptions === undefined) {
+        delete process.env.PGOPTIONS;
+      } else {
+        process.env.PGOPTIONS = previousOptions;
+      }
+    }
+  });
+
+  await client.query(`CREATE SCHEMA "${schema}"`);
+  await client.query(`SET search_path TO "${schema}"`);
+  const migration = await readFile(
+    new URL('../migrations/001_created_users_table.up.sql', import.meta.url),
+    'utf8',
+  );
+  await client.query(migration);
+  process.env.PGOPTIONS = `-c search_path=${schema}`;
+
+  const url = await startServer(app, context);
+  const password = 'TestPassword1!';
+
+  function register(body: object) {
+    return fetch(`${url}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  }
+
+  await context.test('saves a normal user and returns a signed token', async () => {
+    const response = await register({
+      name: ' Aarish ',
+      email: ' Aarish@Example.com ',
+      password,
+      role: 'admin',
+    });
+
+    assert.equal(response.status, 201);
+    const body = await response.json();
+    assert.equal(body.user.name, 'Aarish');
+    assert.equal(body.user.email, 'aarish@example.com');
+    assert.equal(body.user.role, 'user');
+    assert.equal(body.user.password_hash, undefined);
+    assert.equal(body.user.password, undefined);
+
+    const result = await client.query('SELECT * FROM users WHERE id = $1', [body.user.id]);
+    assert.equal(result.rows[0].role, 'user');
+    assert.notEqual(result.rows[0].password_hash, password);
+    assert.equal(await bcrypt.compare(password, result.rows[0].password_hash), true);
+    assert.equal(bcrypt.getRounds(result.rows[0].password_hash), 10);
+
+    const claims = jwt.verify(body.token, process.env.JWT_SECRET!, { algorithms: ['HS256'] });
+    assert(typeof claims === 'object');
+    assert.equal(claims.user_id, body.user.id);
+    assert.equal(claims.role, 'user');
+    assert.equal(claims.exp! - claims.iat!, 24 * 60 * 60);
+  });
+
+  await context.test('rejects the same email with different casing', async () => {
+    const response = await register({ name: 'Aarish', email: 'AARISH@EXAMPLE.COM', password });
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), { message: 'Email is already registered' });
+  });
+
+  await context.test('rejects invalid input before saving a user', async () => {
+    const before = await client.query('SELECT count(*) FROM users');
+    for (const changes of [
+      { name: ' ' },
+      { email: 'invalid' },
+      { password: 'short' },
+      { password: 'NoNumbersHere!' },
+      { password: 'Aa1!' + 'é'.repeat(35) },
+    ]) {
+      const response = await register({
+        name: 'Aarish',
+        email: 'invalid@example.com',
+        password,
+        ...changes,
+      });
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).message, 'Validation failed');
+    }
+    const missing = await register({});
+    assert.equal(missing.status, 400);
+    await missing.json();
+    assert.deepEqual((await client.query('SELECT count(*) FROM users')).rows, before.rows);
+  });
+
+  await context.test('allows only one concurrent registration for an email', async () => {
+    const responses = await Promise.all([
+      register({ name: 'First user', email: 'concurrent@example.com', password }),
+      register({ name: 'Second user', email: 'CONCURRENT@example.com', password }),
+    ]);
+    assert.deepEqual(responses.map((response) => response.status).sort(), [201, 409]);
+    await Promise.all(responses.map((response) => response.json()));
+    const result = await client.query(
+      'SELECT count(*) FROM users WHERE email = $1',
+      ['concurrent@example.com'],
+    );
+    assert.equal(result.rows[0].count, '1');
+  });
 });
