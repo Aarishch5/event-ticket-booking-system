@@ -15,6 +15,8 @@ import { app } from '../src/app.js';
 import { pool } from '../src/db/pool.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
 import { validate } from '../src/middleware/validate.js';
+import { authenticate, requireAdmin } from '../src/middleware/auth.js';
+import { generateToken } from '../src/utils/jwt.js';
 
 async function startServer(app: Express, context: TestContext) {
   const server = app.listen(0, '127.0.0.1');
@@ -114,6 +116,92 @@ test('unexpected errors do not expose internal details', async (context) => {
 
   assert.equal(response.status, 500);
   assert.deepEqual(await response.json(), { message: 'Internal server error' });
+});
+
+test('authentication and admin access', async (context) => {
+  const testApp = express();
+  testApp.get('/profile', authenticate, (req, res) => res.json(req.user));
+  testApp.get('/admin', authenticate, requireAdmin, (req, res) => res.json({ status: 'ok' }));
+  testApp.get('/admin-only', requireAdmin, (req, res) => res.json({ status: 'ok' }));
+  testApp.use(errorHandler);
+
+  const url = await startServer(testApp, context);
+  const secret = process.env.JWT_SECRET!;
+  const userId = randomUUID();
+  const token = generateToken(userId, 'user', secret);
+
+  await context.test('attaches the verified user and accepts a case-insensitive Bearer scheme', async () => {
+    const response = await fetch(`${url}/profile`, {
+      headers: { Authorization: `bearer ${token}` },
+    });
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { user_id: userId, role: 'user' });
+  });
+
+  await context.test('rejects missing or malformed authorization headers', async () => {
+    for (const authorization of ['', 'Bearer', `Basic ${token}`, `Bearer ${token} extra`]) {
+      const response = await fetch(`${url}/profile`, {
+        headers: authorization ? { Authorization: authorization } : {},
+      });
+
+      assert.equal(response.status, 401);
+      assert.deepEqual(await response.json(), { message: 'Authentication required' });
+    }
+  });
+
+  await context.test('rejects invalid signatures, expiry, algorithms and claims', async () => {
+    const payload = { user_id: userId, role: 'user' };
+    const tokens = [
+      'invalid-token',
+      generateToken(userId, 'admin', 'wrong-secret'),
+      jwt.sign(payload, secret, { expiresIn: -1 }),
+      jwt.sign(payload, secret, { expiresIn: '1h', algorithm: 'HS384' }),
+      jwt.sign(payload, '', { expiresIn: '1h', algorithm: 'none' }),
+      jwt.sign(payload, secret),
+      jwt.sign({ role: 'user' }, secret, { expiresIn: '1h' }),
+      jwt.sign({ ...payload, user_id: 123 }, secret, { expiresIn: '1h' }),
+      jwt.sign({ ...payload, user_id: ' ' }, secret, { expiresIn: '1h' }),
+      jwt.sign({ user_id: userId }, secret, { expiresIn: '1h' }),
+      jwt.sign({ ...payload, role: 'owner' }, secret, { expiresIn: '1h' }),
+      jwt.sign(payload, secret, { expiresIn: '1h', notBefore: '1h' }),
+    ];
+
+    for (const invalidToken of tokens) {
+      const response = await fetch(`${url}/profile`, {
+        headers: { Authorization: `Bearer ${invalidToken}` },
+      });
+
+      assert.equal(response.status, 401);
+      assert.deepEqual(await response.json(), { message: 'Invalid or expired token' });
+    }
+  });
+
+  await context.test('rejects regular users on admin routes', async () => {
+    const response = await fetch(`${url}/admin`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+
+    assert.equal(response.status, 403);
+    assert.deepEqual(await response.json(), { message: 'Admin access required' });
+  });
+
+  await context.test('allows admins on admin routes', async () => {
+    const adminToken = generateToken(userId, 'admin', secret);
+    const response = await fetch(`${url}/admin`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { status: 'ok' });
+  });
+
+  await context.test('requires authentication before checking the admin role', async () => {
+    const response = await fetch(`${url}/admin-only`);
+
+    assert.equal(response.status, 401);
+    assert.deepEqual(await response.json(), { message: 'Authentication required' });
+  });
 });
 
 test('user registration and login', async (context) => {
