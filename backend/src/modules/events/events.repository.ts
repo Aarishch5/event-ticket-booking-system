@@ -43,3 +43,17 @@ export async function insertEvent(data: CreateEventInput, userId: string) {
 
   return result.rows[0] ?? null;
 }
+
+export async function findUpcomingEvents(limit: number, offset: number) {
+  const result = await pool.query<Event>(
+    `SELECT * FROM events
+     WHERE starts_at > now()
+       AND deleted_at IS NULL
+     ORDER BY starts_at, id
+     LIMIT $1
+     OFFSET $2`,
+    [limit, offset],
+  );
+
+  return result.rows;
+}

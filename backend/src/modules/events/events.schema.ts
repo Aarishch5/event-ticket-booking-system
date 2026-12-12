@@ -27,3 +27,17 @@ export const createEventSchema = z.object({
 });
 
 export type CreateEventInput = z.infer<typeof createEventSchema>;
+
+export const listEventsSchema = z.object({
+  page: z.coerce.number()
+    .int()
+    .min(1)
+    .max(2147483647)
+    .default(1),
+
+  limit: z.coerce.number()
+    .int()
+    .min(1)
+    .max(100)
+    .default(10),
+});

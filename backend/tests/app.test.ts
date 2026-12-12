@@ -574,4 +574,86 @@ test('database and authentication', async (context) => {
     const result = await client.query('SELECT count(*) FROM events WHERE lower(event_code) = $1', ['api-race']);
     assert.equal(result.rows[0].count, '1');
   });
+
+  function getEvents(query = '', token = userToken) {
+    return fetch(`${url}/api/events${query}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+  }
+
+  await context.test('requires a valid token to list events', async () => {
+    for (const token of ['', 'invalid-token']) {
+      const response = await getEvents('', token);
+      assert.equal(response.status, 401);
+      await response.json();
+    }
+  });
+
+  await context.test('lists upcoming events for users and admins, including sold-out events', async () => {
+    await createEvent('LIST-PAST');
+    await createEvent('LIST-STARTED');
+    await createEvent('LIST-DELETED');
+    await client.query("UPDATE events SET starts_at = now() - interval '1 day' WHERE event_code = 'LIST-PAST'");
+    await client.query("UPDATE events SET starts_at = now() WHERE event_code = 'LIST-STARTED'");
+    await client.query("UPDATE events SET deleted_at = now() WHERE event_code = 'LIST-DELETED'");
+
+    for (const token of [userToken, adminToken]) {
+      const response = await getEvents('', token);
+      assert.equal(response.status, 200);
+
+      const body = await response.json();
+      assert.equal(body.page, 1);
+      assert.equal(body.limit, 10);
+      assert.equal(body.events.length, 6);
+      assert(body.events.every((event: { starts_at: string; deleted_at: string | null }) =>
+        Date.parse(event.starts_at) > Date.now() && event.deleted_at === null));
+      assert(body.events.some((event: { seats_available: number }) => event.seats_available === 0));
+      assert(!body.events.some((event: { event_code: string }) => event.event_code.startsWith('LIST-')));
+    }
+  });
+
+  await context.test('paginates in date order with stable ordering for matching dates', async () => {
+    const expected = await client.query(
+      `SELECT id FROM events
+       WHERE starts_at > now() AND deleted_at IS NULL
+       ORDER BY starts_at, id`,
+    );
+    const ids: string[] = [];
+
+    for (let page = 1; page <= 3; page++) {
+      const response = await getEvents(`?page=${page}&limit=2`);
+      assert.equal(response.status, 200);
+
+      const body = await response.json();
+      assert.equal(body.page, page);
+      assert.equal(body.limit, 2);
+      assert.equal(body.events.length, 2);
+      ids.push(...body.events.map((event: { id: string }) => event.id));
+    }
+
+    assert.deepEqual(ids, expected.rows.map((event) => event.id));
+    const response = await getEvents('?page=4&limit=2');
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { events: [], page: 4, limit: 2 });
+  });
+
+  await context.test('rejects invalid event pagination', async () => {
+    for (const query of [
+      '?page=0', '?page=-1', '?page=1.5', '?page=abc', '?page=',
+      '?page=2147483648', '?page=1&page=2',
+      '?limit=0', '?limit=-1', '?limit=1.5', '?limit=abc', '?limit=101',
+    ]) {
+      const response = await getEvents(query);
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).message, 'Validation failed');
+    }
+  });
+
+  await context.test('returns an empty list when no upcoming events remain', async () => {
+    await client.query("UPDATE events SET starts_at = now() - interval '1 day'");
+    const response = await getEvents();
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { events: [], page: 1, limit: 10 });
+  });
 });
