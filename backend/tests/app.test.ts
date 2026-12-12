@@ -116,7 +116,7 @@ test('unexpected errors do not expose internal details', async (context) => {
   assert.deepEqual(await response.json(), { message: 'Internal server error' });
 });
 
-test('user registration', async (context) => {
+test('user registration and login', async (context) => {
   const schema = `test_${randomUUID().replaceAll('-', '')}`;
   const client = new Client();
   await client.connect();
@@ -150,6 +150,14 @@ test('user registration', async (context) => {
 
   function register(body: object) {
     return fetch(`${url}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  }
+
+  function login(body: object) {
+    return fetch(`${url}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -227,5 +235,64 @@ test('user registration', async (context) => {
       ['concurrent@example.com'],
     );
     assert.equal(result.rows[0].count, '1');
+  });
+
+  await context.test('logs in with a normalized email and returns a signed token', async () => {
+    const response = await login({ email: ' AARISH@EXAMPLE.COM ', password, role: 'admin' });
+
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.user.name, 'Aarish');
+    assert.equal(body.user.email, 'aarish@example.com');
+    assert.equal(body.user.role, 'user');
+    assert.equal(body.user.password_hash, undefined);
+    assert.equal(body.user.password, undefined);
+
+    const claims = jwt.verify(body.token, process.env.JWT_SECRET!, { algorithms: ['HS256'] });
+    assert(typeof claims === 'object');
+    assert.equal(claims.user_id, body.user.id);
+    assert.equal(claims.role, 'user');
+    assert.equal(claims.exp! - claims.iat!, 24 * 60 * 60);
+  });
+
+  await context.test('returns the same error for an unknown email or wrong password', async () => {
+    for (const credentials of [
+      { email: 'missing@example.com', password },
+      { email: 'aarish@example.com', password: 'wrong' },
+      { email: 'aarish@example.com', password: ` ${password} ` },
+    ]) {
+      const response = await login(credentials);
+
+      assert.equal(response.status, 401);
+      assert.deepEqual(await response.json(), { message: 'Invalid email or password' });
+    }
+  });
+
+  await context.test('rejects missing or invalid login fields', async () => {
+    for (const body of [
+      {},
+      { email: 'invalid', password },
+      { email: 'aarish@example.com', password: '' },
+      { email: 'aarish@example.com', password: 12345 },
+      { email: 'aarish@example.com', password: 'Aa1!' + 'é'.repeat(35) },
+    ]) {
+      const response = await login(body);
+
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).message, 'Validation failed');
+    }
+  });
+
+  await context.test('uses the stored role when an admin logs in', async () => {
+    await client.query('UPDATE users SET role = $1 WHERE email = $2', ['admin', 'aarish@example.com']);
+    const response = await login({ email: 'aarish@example.com', password, role: 'user' });
+
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.user.role, 'admin');
+
+    const claims = jwt.verify(body.token, process.env.JWT_SECRET!, { algorithms: ['HS256'] });
+    assert(typeof claims === 'object');
+    assert.equal(claims.role, 'admin');
   });
 });

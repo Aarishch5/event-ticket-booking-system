@@ -19,3 +19,14 @@ export async function createUser(name: string, email: string, passwordHash: stri
 
   return result.rows[0] ?? null;
 }
+
+export async function findUserByEmail(email: string) {
+  const result = await pool.query<User & { password_hash: string }>(
+    `SELECT id, name, email, password_hash, role, created_at
+     FROM users
+     WHERE lower(email) = $1`,
+    [email],
+  );
+
+  return result.rows[0] ?? null;
+}
