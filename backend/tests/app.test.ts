@@ -447,4 +447,131 @@ test('database and authentication', async (context) => {
     assert.equal(result.rows[0].ticket_price, '0.00');
     assert.equal(result.rows[0].seats_available, 0);
   });
+
+  const adminLogin = await login({ email: 'aarish@example.com', password });
+  const adminToken = (await adminLogin.json()).token;
+  const userLogin = await login({ email: 'concurrent@example.com', password });
+  const userToken = (await userLogin.json()).token;
+
+  const eventInput = {
+    event_code: ' API-CONF ',
+    name: ' Tech Conference ',
+    venue: ' Delhi ',
+    category: ' conference ',
+    starts_at: new Date(Date.now() + 86400000).toISOString(),
+    ticket_price: 250.50,
+    total_seats: 100,
+  };
+
+  function postEvent(body: object, token = adminToken) {
+    return fetch(`${url}/api/events`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+  }
+
+  await context.test('only admins can create events', async () => {
+    const before = await client.query('SELECT count(*) FROM events');
+
+    for (const [token, status] of [['', 401], ['invalid-token', 401], [userToken, 403]] as const) {
+      const response = await postEvent(eventInput, token);
+      assert.equal(response.status, status);
+      await response.json();
+    }
+
+    assert.deepEqual((await client.query('SELECT count(*) FROM events')).rows, before.rows);
+  });
+
+  await context.test('creates an event with the authenticated creator and full seat availability', async () => {
+    const response = await postEvent({
+      ...eventInput,
+      created_by: randomUUID(),
+      seats_available: 999,
+      deleted_at: new Date().toISOString(),
+    });
+
+    assert.equal(response.status, 201);
+    const event = await response.json();
+    assert.equal(event.event_code, 'API-CONF');
+    assert.equal(event.name, 'Tech Conference');
+    assert.equal(event.venue, 'Delhi');
+    assert.equal(event.category, 'conference');
+    assert.equal(event.starts_at, eventInput.starts_at);
+    assert.equal(event.ticket_price, '250.50');
+    assert.equal(event.total_seats, 100);
+    assert.equal(event.seats_available, 100);
+    assert.equal(event.created_by, admin.rows[0].id);
+    assert.equal(event.deleted_at, null);
+
+    const saved = await client.query('SELECT * FROM events WHERE id = $1', [event.id]);
+    assert.deepEqual(JSON.parse(JSON.stringify(saved.rows[0])), event);
+  });
+
+  await context.test('returns a conflict for an existing event code', async () => {
+    const response = await postEvent({ ...eventInput, event_code: ' api-conf ' });
+
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), { message: 'Event code is already in use' });
+  });
+
+  await context.test('rejects invalid event fields without creating rows', async () => {
+    const before = await client.query('SELECT count(*) FROM events');
+
+    for (const changes of [
+      { event_code: ' ' },
+      { event_code: 'A'.repeat(51) },
+      { name: ' ' },
+      { name: 'A'.repeat(201) },
+      { venue: ' ' },
+      { category: ' ' },
+      { starts_at: 'not-a-date' },
+      { starts_at: '2030-02-30T10:00:00Z' },
+      { starts_at: '2030-01-01T10:00:00' },
+      { starts_at: new Date(Date.now() - 1000).toISOString() },
+      { ticket_price: -1 },
+      { ticket_price: 10.123 },
+      { ticket_price: 10000000000 },
+      { ticket_price: '250.50' },
+      { total_seats: -1 },
+      { total_seats: 1.5 },
+      { total_seats: 2147483648 },
+      { total_seats: '100' },
+    ]) {
+      const response = await postEvent({ ...eventInput, ...changes });
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).message, 'Validation failed');
+    }
+
+    const missing = await postEvent({});
+    assert.equal(missing.status, 400);
+    await missing.json();
+    assert.deepEqual((await client.query('SELECT count(*) FROM events')).rows, before.rows);
+  });
+
+  await context.test('allows free events and zero initial seats', async () => {
+    const response = await postEvent({
+      ...eventInput, event_code: 'api-free', ticket_price: 0, total_seats: 0,
+    });
+
+    assert.equal(response.status, 201);
+    const event = await response.json();
+    assert.equal(event.ticket_price, '0.00');
+    assert.equal(event.seats_available, 0);
+  });
+
+  await context.test('creates only one event when the same code is submitted concurrently', async () => {
+    const responses = await Promise.all([
+      postEvent({ ...eventInput, event_code: 'API-RACE' }),
+      postEvent({ ...eventInput, event_code: 'api-race' }),
+    ]);
+
+    assert.deepEqual(responses.map((response) => response.status).sort(), [201, 409]);
+    await Promise.all(responses.map((response) => response.json()));
+    const result = await client.query('SELECT count(*) FROM events WHERE lower(event_code) = $1', ['api-race']);
+    assert.equal(result.rows[0].count, '1');
+  });
 });
