@@ -1,0 +1,24 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Avenir Next', 'Segoe UI', sans-serif;
+  --color-ink: #101827;
+  --color-muted: #536071;
+  --color-paper: #f5f7fa;
+  --color-accent: #d3f970;
+  --color-line: #dde3eb;
+}
+
+@layer base {
+  body { @apply m-0 min-w-80 bg-paper font-sans text-ink antialiased; }
+  :focus-visible { outline: 3px solid #55731b; outline-offset: 4px; }
+  nav a[aria-current='page'] { @apply underline underline-offset-4; }
+}
+
+@layer components {
+  .button-primary, .button-secondary {
+    @apply inline-flex min-h-12 items-center justify-center rounded-lg px-5 py-3 font-semibold text-ink;
+  }
+  .button-primary { @apply bg-accent hover:bg-lime-200; }
+  .button-secondary { @apply border border-line bg-white hover:bg-slate-100; }
+}
