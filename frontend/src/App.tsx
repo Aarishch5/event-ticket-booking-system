@@ -5,6 +5,7 @@ import { Guard } from './components/Guard';
 import { Layout } from './components/Layout';
 import { Home } from './pages/Home';
 import { Events } from './pages/Events';
+import { Bookings } from './pages/Bookings';
 import { Login } from './pages/Login';
 import { Page } from './pages/Page';
 
@@ -19,7 +20,7 @@ export function App() {
 
           <Route element={<Guard />}>
             <Route path="events" element={<Events />} />
-            <Route path="bookings" element={<Page title="My bookings" />} />
+            <Route path="bookings" element={<Bookings />} />
           </Route>
 
           <Route element={<Guard admin />}>
