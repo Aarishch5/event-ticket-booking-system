@@ -1,0 +1,12 @@
+import type { Request, Response } from 'express';
+
+import { eventParamsSchema } from '../events/events.schema.js';
+import { bookEvent } from './bookings.service.js';
+
+export async function book(req: Request, res: Response) {
+  const { id } = eventParamsSchema.parse(req.params);
+
+  const booking = await bookEvent(id, req.user!.user_id, req.body.tickets);
+
+  res.status(201).json(booking);
+}

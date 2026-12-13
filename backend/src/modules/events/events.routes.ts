@@ -3,10 +3,20 @@ import { Router } from 'express';
 import { authenticate, requireAdmin } from '../../middleware/auth.js';
 import { validate } from '../../middleware/validate.js';
 
+import { book } from '../bookings/bookings.controller.js';
+import { bookEventSchema } from '../bookings/bookings.schema.js';
+
 import { create, list, search, update, addSeats, remove } from './events.controller.js';
 import { createEventSchema, updateEventSchema, addSeatsSchema } from './events.schema.js';
 
 export const eventRoutes = Router();
+
+eventRoutes.post(
+  '/:id/book',
+  authenticate,
+  validate(bookEventSchema),
+  book,
+);
 
 eventRoutes.delete(
   '/:id',

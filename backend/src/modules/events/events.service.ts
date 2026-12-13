@@ -1,6 +1,8 @@
 import { DatabaseError } from 'pg';
 
+import { pool } from '../../db/pool.js';
 import { AppError } from '../../utils/app-error.js';
+import { hasConfirmedBookings } from '../bookings/bookings.repository.js';
 
 import {
   insertEvent,
@@ -8,6 +10,7 @@ import {
   saveEvent,
   increaseSeats,
   softDeleteEvent,
+  lockEvent,
 } from './events.repository.js';
 
 import type { CreateEventInput, SearchEventsInput, UpdateEventInput } from './events.schema.js';
@@ -29,10 +32,29 @@ export async function getEvents(filters: SearchEventsInput) {
 }
 
 export async function deleteEvent(id: string) {
-  const event = await softDeleteEvent(id);
+  const client = await pool.connect();
 
-  if (!event) {
-    throw new AppError(404, 'Event not found');
+  try {
+    await client.query('BEGIN');
+
+    const event = await lockEvent(client, id);
+
+    if (!event) {
+      throw new AppError(404, 'Event not found');
+    }
+
+    if (await hasConfirmedBookings(client, id)) {
+      throw new AppError(409, 'Cannot delete an event with confirmed bookings');
+    }
+
+    await softDeleteEvent(client, id);
+
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
   }
 }
 

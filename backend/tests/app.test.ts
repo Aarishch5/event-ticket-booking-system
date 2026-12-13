@@ -1008,4 +1008,146 @@ test('database and API', async (context) => {
     assert.deepEqual(await readEvent(event.id), saved);
   });
 
+  function bookEvent(id: string, body: object, token = userToken) {
+    return request(`${url}/api/events/${id}/book`, 'POST', body, token);
+  }
+
+  async function bookingEvent(code: string, total = 10, price = 250.50) {
+    return readResponse(await postEvent({
+      ...eventInput,
+      event_code: code,
+      total_seats: total,
+      ticket_price: price,
+    }), 201);
+  }
+
+  async function readBookings(id: string) {
+    const result = await client.query('SELECT * FROM bookings WHERE event_id = $1', [id]);
+
+    return JSON.parse(JSON.stringify(result.rows));
+  }
+
+  await context.test('books tickets and protects the saved booking', async () => {
+    const event = await bookingEvent('BOOK-PRICE');
+
+    const response = await bookEvent(event.id, {
+      tickets: 2,
+      user_id: admin,
+      unit_price: 1,
+      total_price: 2,
+      status: 'cancelled',
+    });
+
+    const booking = await readResponse(response, 201);
+    const user = await client.query("SELECT id FROM users WHERE email = 'concurrent@example.com'");
+
+    assert.equal(booking.user_id, user.rows[0].id);
+    assert.equal(booking.event_id, event.id);
+    assert.equal(booking.tickets, 2);
+    assert.equal(booking.unit_price, '250.50');
+    assert.equal(booking.total_price, '501.00');
+    assert.equal(booking.status, 'confirmed');
+    assert.equal(booking.cancelled_at, null);
+    assert(Number.isFinite(Date.parse(booking.booked_at)));
+    const saved = await readEvent(event.id);
+
+    assert.equal(saved.seats_available, 8);
+    assert.equal(saved.total_seats, 10);
+
+    assert.deepEqual(await readResponse(await deleteEvent(event.id), 409), {
+      message: 'Cannot delete an event with confirmed bookings',
+    });
+    assert.deepEqual(await readEvent(event.id), saved);
+
+    await readResponse(await updateEvent(event.id, { ticket_price: 0 }), 200);
+
+    assert.deepEqual(await readBookings(event.id), [booking]);
+  });
+
+  await context.test('rejects invalid bookings without changing seats', async () => {
+    const event = await bookingEvent('BOOK-INVALID');
+
+    for (const token of ['', 'invalid-token']) {
+      await readResponse(await bookEvent(event.id, { tickets: 1 }, token), 401);
+    }
+
+    for (const tickets of [undefined, null, 0, -1, 1.5, '2', true, 2147483648]) {
+      await readResponse(await bookEvent(event.id, { tickets }), 400);
+    }
+
+    await readResponse(await bookEvent('invalid-id', { tickets: 1 }), 400);
+    await readResponse(await bookEvent(randomUUID(), { tickets: 1 }), 404);
+
+    assert.deepEqual(await readEvent(event.id), event);
+    assert.deepEqual(await readBookings(event.id), []);
+
+    await readResponse(await bookEvent(event.id, { tickets: 11 }), 409);
+
+    assert.deepEqual(await readEvent(event.id), event);
+
+    await client.query('UPDATE events SET starts_at = now() WHERE id = $1', [event.id]);
+
+    const before = await readEvent(event.id);
+
+    await readResponse(await bookEvent(event.id, { tickets: 1 }), 409);
+
+    assert.deepEqual(await readEvent(event.id), before);
+
+    await readResponse(await deleteEvent(event.id), 200);
+    await readResponse(await bookEvent(event.id, { tickets: 1 }), 404);
+
+    assert.deepEqual(await readBookings(event.id), []);
+  });
+
+  await context.test('allows only one booking for the last seat', async () => {
+    const event = await bookingEvent('BOOK-LAST-SEAT', 1);
+
+    const responses = await Promise.all([
+      bookEvent(event.id, { tickets: 1 }, userToken),
+      bookEvent(event.id, { tickets: 1 }, adminToken),
+    ]);
+
+    assert.deepEqual(responses.map((response) => response.status).sort(), [201, 409]);
+    await Promise.all(responses.map((response) => response.json()));
+
+    assert.equal((await readEvent(event.id)).seats_available, 0);
+    assert.equal((await readBookings(event.id)).length, 1);
+  });
+
+  await context.test('rolls back seats if saving the booking fails', async () => {
+    const event = await bookingEvent('BOOK-OVERFLOW', 101, 9999999999.99);
+
+    await readResponse(await bookEvent(event.id, { tickets: 101 }), 400);
+
+    assert.deepEqual(await readEvent(event.id), event);
+    assert.deepEqual(await readBookings(event.id), []);
+  });
+
+  await context.test('handles booking and deletion at the same time', async () => {
+    const event = await bookingEvent('BOOK-DELETE-RACE');
+
+    const [booking, deletion] = await Promise.all([
+      bookEvent(event.id, { tickets: 1 }),
+      deleteEvent(event.id),
+    ]);
+
+    await Promise.all([booking.json(), deletion.json()]);
+
+    const saved = await readEvent(event.id);
+    const bookings = await readBookings(event.id);
+
+    if (booking.status === 201) {
+      assert.equal(deletion.status, 409);
+      assert.equal(saved.deleted_at, null);
+      assert.equal(saved.seats_available, 9);
+      assert.equal(bookings.length, 1);
+    } else {
+      assert.equal(booking.status, 404);
+      assert.equal(deletion.status, 200);
+      assert(saved.deleted_at);
+      assert.equal(saved.seats_available, 10);
+      assert.equal(bookings.length, 0);
+    }
+  });
+
 });

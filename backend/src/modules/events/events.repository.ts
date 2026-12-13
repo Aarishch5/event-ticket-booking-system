@@ -1,3 +1,5 @@
+import type { PoolClient } from 'pg';
+
 import { pool } from '../../db/pool.js';
 
 import type { CreateEventInput, SearchEventsInput, UpdateEventInput } from './events.schema.js';
@@ -84,16 +86,35 @@ export async function increaseSeats(id: string, seats: number) {
   return result.rows[0] ?? null;
 }
 
-export async function softDeleteEvent(id: string) {
-  const result = await pool.query(
-    `UPDATE events
-     SET deleted_at = now(), updated_at = now()
+export async function lockEvent(client: PoolClient, id: string) {
+  const result = await client.query<Event>(
+    `SELECT * FROM events
      WHERE id = $1 AND deleted_at IS NULL
-     RETURNING id`,
+     FOR UPDATE`,
     [id],
   );
 
   return result.rows[0] ?? null;
+}
+
+export async function decreaseSeats(client: PoolClient, id: string, tickets: number) {
+  await client.query(
+    `UPDATE events
+     SET seats_available = seats_available - $2,
+         updated_at = now()
+     WHERE id = $1`,
+    [id, tickets],
+  );
+}
+
+export async function softDeleteEvent(client: PoolClient, id: string) {
+  await client.query(
+    `UPDATE events
+     SET deleted_at = now(),
+         updated_at = now()
+     WHERE id = $1 AND deleted_at IS NULL`,
+    [id],
+  );
 }
 
 export async function findEvents(filters: SearchEventsInput, offset: number) {
