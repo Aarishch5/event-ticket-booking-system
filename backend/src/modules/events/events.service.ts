@@ -1,7 +1,7 @@
 import { AppError } from '../../utils/app-error.js';
 
-import { insertEvent, findUpcomingEvents } from './events.repository.js';
-import type { CreateEventInput } from './events.schema.js';
+import { insertEvent, findEvents } from './events.repository.js';
+import type { CreateEventInput, SearchEventsInput } from './events.schema.js';
 
 export async function createEvent(data: CreateEventInput, userId: string) {
   const event = await insertEvent(data, userId);
@@ -13,8 +13,8 @@ export async function createEvent(data: CreateEventInput, userId: string) {
   return event;
 }
 
-export async function listEvents(page: number, limit: number) {
-  const offset = (page - 1) * limit;
+export async function getEvents(filters: SearchEventsInput) {
+  const offset = (filters.page - 1) * filters.limit;
 
-  return findUpcomingEvents(limit, offset);
+  return findEvents(filters, offset);
 }

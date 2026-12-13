@@ -656,4 +656,140 @@ test('database and authentication', async (context) => {
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { events: [], page: 1, limit: 10 });
   });
+
+  const year = new Date().getUTCFullYear() + 1;
+  const from = `${year}-01-10`;
+  const to = `${year}-01-11`;
+  const searchFixtures = [
+    ['SEARCH-A', 'Tech Summit', 'Delhi', 'conference', `${from}T00:00:00Z`, 100],
+    ['SEARCH-B', 'Tech Workshop', 'Delhi', 'workshop', `${to}T23:59:59.999Z`, 250.50],
+    ['SEARCH-C', 'Music Night', 'Mumbai', 'concert', `${year}-01-12T00:00:00Z`, 500],
+    ['SEARCH-D', 'Tech 100%_Lab', 'New Delhi', 'conference', `${year}-01-09T23:59:59.999Z`, 0],
+    ['SEARCH-E', 'Tech Summit Two', 'Delhi', 'conference', `${from}T00:00:00Z`, 100],
+    ['SEARCH-DELETED', 'Tech Summit', 'Delhi', 'conference', `${from}T00:00:00Z`, 100],
+    ['SEARCH-PAST', 'Tech Summit', 'Delhi', 'conference', `${from}T00:00:00Z`, 100],
+  ] as const;
+
+  for (const [code, name, venue, category, startsAt, price] of searchFixtures) {
+    await client.query(
+      `INSERT INTO events (event_code, name, venue, category, starts_at,
+         ticket_price, total_seats, seats_available, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, 10, 0, $7)`,
+      [code, name, venue, category, startsAt, price, admin.rows[0].id],
+    );
+  }
+  await client.query("UPDATE events SET deleted_at = now() WHERE event_code = 'SEARCH-DELETED'");
+  await client.query("UPDATE events SET starts_at = now() WHERE event_code = 'SEARCH-PAST'");
+
+  function searchEvents(filters: Record<string, string> = {}, token = userToken) {
+    return getEvents(`/search?${new URLSearchParams(filters)}`, token);
+  }
+
+  await context.test('requires authentication for event search and allows users and admins', async () => {
+    for (const token of ['', 'invalid-token']) {
+      const response = await searchEvents({}, token);
+      assert.equal(response.status, 401);
+      await response.json();
+    }
+
+    for (const token of [userToken, adminToken]) {
+      const response = await searchEvents({}, token);
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.equal(body.events.length, 5);
+      assert.equal(body.page, 1);
+      assert.equal(body.limit, 10);
+      assert(body.events.every((event: { seats_available: number }) => event.seats_available === 0));
+    }
+  });
+
+  await context.test('filters by name, venue and category without case sensitivity', async () => {
+    const cases: [Record<string, string>, string[]][] = [
+      [{ name: ' sUmMiT ' }, ['SEARCH-A', 'SEARCH-E']],
+      [{ venue: 'delHI' }, ['SEARCH-A', 'SEARCH-B', 'SEARCH-D', 'SEARCH-E']],
+      [{ category: 'CONFERENCE' }, ['SEARCH-A', 'SEARCH-D', 'SEARCH-E']],
+      [{ name: '100%_' }, ['SEARCH-D']],
+      [{ name: "' OR 1=1 --" }, []],
+      [{ venue: 'unknown' }, []],
+    ];
+
+    for (const [filters, expected] of cases) {
+      const response = await searchEvents(filters);
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.deepEqual(body.events.map((event: { event_code: string }) => event.event_code).sort(), expected);
+    }
+  });
+
+  await context.test('includes both dates in UTC and supports one-sided date ranges', async () => {
+    const cases: [Record<string, string>, string[]][] = [
+      [{ date_from: from, date_to: to }, ['SEARCH-A', 'SEARCH-B', 'SEARCH-E']],
+      [{ date_from: from, date_to: from }, ['SEARCH-A', 'SEARCH-E']],
+      [{ date_from: `${year}-01-12` }, ['SEARCH-C']],
+      [{ date_to: `${year}-01-09` }, ['SEARCH-D']],
+    ];
+
+    for (const [filters, expected] of cases) {
+      const response = await searchEvents(filters);
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.deepEqual(body.events.map((event: { event_code: string }) => event.event_code).sort(), expected);
+    }
+  });
+
+  await context.test('includes price boundaries and supports one-sided price ranges', async () => {
+    const cases: [Record<string, string>, string[]][] = [
+      [{ min_price: '100', max_price: '250.50' }, ['SEARCH-A', 'SEARCH-B', 'SEARCH-E']],
+      [{ min_price: '100', max_price: '100' }, ['SEARCH-A', 'SEARCH-E']],
+      [{ min_price: '500' }, ['SEARCH-C']],
+      [{ max_price: '0' }, ['SEARCH-D']],
+    ];
+
+    for (const [filters, expected] of cases) {
+      const response = await searchEvents(filters);
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.deepEqual(body.events.map((event: { event_code: string }) => event.event_code).sort(), expected);
+    }
+  });
+
+  await context.test('combines all filters and paginates matching events consistently', async () => {
+    const filters = {
+      name: 'tech', venue: 'delhi', category: 'conference',
+      date_from: from, date_to: to, min_price: '100', max_price: '100', limit: '1',
+    };
+    const expected = await client.query("SELECT id FROM events WHERE event_code IN ('SEARCH-A', 'SEARCH-E') ORDER BY id");
+
+    for (const page of [1, 2, 3]) {
+      const response = await searchEvents({ ...filters, page: String(page) });
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.equal(body.page, page);
+      assert.equal(body.limit, 1);
+      assert.deepEqual(body.events.map((event: { id: string }) => event.id),
+        page <= 2 ? [expected.rows[page - 1].id] : []);
+    }
+  });
+
+  await context.test('rejects invalid search fields, reversed ranges and pagination', async () => {
+    const cases: Record<string, string>[] = [
+      { name: ' ' }, { name: 'A'.repeat(201) }, { venue: ' ' }, { category: ' ' },
+      { date_from: 'invalid' }, { date_to: `${year}-02-30` },
+      { date_from: `${from}T00:00:00Z` }, { date_from: to, date_to: from },
+      { min_price: '-1' }, { max_price: 'abc' }, { min_price: '' },
+      { min_price: '100.123' }, { max_price: '10000000000' },
+      { min_price: '500', max_price: '100' },
+      { page: '0' }, { page: '1.5' }, { limit: '101' },
+    ];
+
+    for (const filters of cases) {
+      const response = await searchEvents(filters);
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).message, 'Validation failed');
+    }
+
+    const repeated = await getEvents('/search?min_price=1&min_price=2');
+    assert.equal(repeated.status, 400);
+    await repeated.json();
+  });
 });

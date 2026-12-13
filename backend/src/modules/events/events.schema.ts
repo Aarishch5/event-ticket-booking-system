@@ -41,3 +41,47 @@ export const listEventsSchema = z.object({
     .max(100)
     .default(10),
 });
+
+const priceFilter = z.string()
+  .trim()
+  .min(1)
+  .transform(Number)
+  .pipe(createEventSchema.shape.ticket_price);
+
+export const searchEventsSchema = listEventsSchema.extend({
+  name: z.string().trim().min(1).max(200).optional(),
+
+  venue: z.string().trim().min(1).max(255).optional(),
+
+  category: z.string().trim().min(1).max(100).optional(),
+
+  date_from: z.iso.date().optional(),
+
+  date_to: z.iso.date().optional(),
+
+  min_price: priceFilter.optional(),
+
+  max_price: priceFilter.optional(),
+})
+  .refine((data) => {
+    if (!data.date_from || !data.date_to) {
+      return true;
+    }
+
+    return data.date_from <= data.date_to;
+  }, {
+    message: 'End date must be on or after start date',
+    path: ['date_to'],
+  })
+  .refine((data) => {
+    if (data.min_price === undefined || data.max_price === undefined) {
+      return true;
+    }
+
+    return data.min_price <= data.max_price;
+  }, {
+    message: 'Maximum price must be greater than or equal to minimum price',
+    path: ['max_price'],
+  });
+
+export type SearchEventsInput = z.infer<typeof searchEventsSchema>;

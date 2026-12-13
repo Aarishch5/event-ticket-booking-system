@@ -1,6 +1,6 @@
 import { pool } from '../../db/pool.js';
 
-import type { CreateEventInput } from './events.schema.js';
+import type { CreateEventInput, SearchEventsInput } from './events.schema.js';
 
 interface Event {
   id: string;
@@ -44,15 +44,61 @@ export async function insertEvent(data: CreateEventInput, userId: string) {
   return result.rows[0] ?? null;
 }
 
-export async function findUpcomingEvents(limit: number, offset: number) {
+export async function findEvents(filters: SearchEventsInput, offset: number) {
+  const conditions = [
+    'starts_at > now()',
+    'deleted_at IS NULL',
+  ];
+
+  const values: (string | number | Date)[] = [];
+
+  if (filters.name) {
+    values.push(filters.name);
+    conditions.push(`strpos(lower(name), lower($${values.length})) > 0`);
+  }
+
+  if (filters.venue) {
+    values.push(filters.venue);
+    conditions.push(`strpos(lower(venue), lower($${values.length})) > 0`);
+  }
+
+  if (filters.category) {
+    values.push(filters.category);
+    conditions.push(`lower(category) = lower($${values.length})`);
+  }
+
+  if (filters.date_from) {
+    values.push(new Date(`${filters.date_from}T00:00:00Z`));
+    conditions.push(`starts_at >= $${values.length}`);
+  }
+
+  if (filters.date_to) {
+    const endDate = new Date(`${filters.date_to}T00:00:00Z`);
+    endDate.setUTCDate(endDate.getUTCDate() + 1);
+
+    values.push(endDate);
+    conditions.push(`starts_at < $${values.length}`);
+  }
+
+  if (filters.min_price !== undefined) {
+    values.push(filters.min_price);
+    conditions.push(`ticket_price >= $${values.length}`);
+  }
+
+  if (filters.max_price !== undefined) {
+    values.push(filters.max_price);
+    conditions.push(`ticket_price <= $${values.length}`);
+  }
+
+  values.push(filters.limit, offset);
+
   const result = await pool.query<Event>(
     `SELECT * FROM events
-     WHERE starts_at > now()
-       AND deleted_at IS NULL
+     WHERE ${conditions.join(' AND ')}
      ORDER BY starts_at, id
-     LIMIT $1
-     OFFSET $2`,
-    [limit, offset],
+     LIMIT $${values.length - 1}
+     OFFSET $${values.length}`,
+    values,
   );
 
   return result.rows;
