@@ -857,4 +857,91 @@ test('database and API', async (context) => {
 
     assert.equal(result.rows[0].count, '1');
   });
+
+  function addSeats(id: string, body: object, token = adminToken) {
+    return request(`${url}/api/events/${id}/add-seats`, 'POST', body, token);
+  }
+
+  await context.test('only admins can add seats', async () => {
+    const before = await readEvent(original.id);
+
+    for (const [token, status] of [['', 401], ['invalid-token', 401], [userToken, 403]] as const) {
+      await readResponse(await addSeats(original.id, { seats: 10 }, token), status);
+    }
+
+    assert.deepEqual(await readEvent(original.id), before);
+  });
+
+  await context.test('adds seats to both counts without changing other details', async () => {
+    const before = await readEvent(original.id);
+
+    const response = await addSeats(original.id, {
+      seats: 50,
+      total_seats: 999,
+      seats_available: 999,
+      ticket_price: 1000,
+    });
+
+    const event = await readResponse(response, 200);
+
+    assert.deepEqual(event, {
+      ...before,
+      total_seats: before.total_seats + 50,
+      seats_available: before.seats_available + 50,
+      updated_at: event.updated_at,
+    });
+
+    assert(Date.parse(event.updated_at) > Date.parse(before.updated_at));
+    assert.deepEqual(await readEvent(original.id), event);
+  });
+
+  await context.test('rejects invalid seat requests without saving changes', async () => {
+    const before = await readEvent(original.id);
+
+    for (const seats of [undefined, null, 0, -1, 1.5, '10', true, 2147483648]) {
+      const response = await addSeats(original.id, { seats });
+
+      assert.equal((await readResponse(response, 400)).message, 'Validation failed');
+    }
+
+    const invalidId = await addSeats('invalid-id', { seats: 1 });
+
+    assert.equal((await readResponse(invalidId, 400)).errors[0].field, 'id');
+
+    const overflow = await addSeats(original.id, { seats: 2147483647 });
+
+    assert.deepEqual(await readResponse(overflow, 400), {
+      message: 'Seat count exceeds the supported limit',
+    });
+
+    assert.deepEqual(await readEvent(original.id), before);
+
+    const deleted = await client.query("SELECT id FROM events WHERE event_code = 'SEARCH-DELETED'");
+    const deletedEvent = await readEvent(deleted.rows[0].id);
+
+    for (const id of [randomUUID(), deletedEvent.id]) {
+      const response = await addSeats(id, { seats: 10 });
+
+      assert.deepEqual(await readResponse(response, 404), { message: 'Event not found' });
+    }
+
+    assert.deepEqual(await readEvent(deletedEvent.id), deletedEvent);
+  });
+
+  await context.test('keeps both concurrent seat additions', async () => {
+    const before = await readEvent(original.id);
+
+    const responses = await Promise.all([
+      addSeats(original.id, { seats: 10 }),
+      addSeats(original.id, { seats: 20 }),
+    ]);
+
+    await Promise.all(responses.map((response) => readResponse(response, 200)));
+
+    const event = await readEvent(original.id);
+
+    assert.equal(event.total_seats, before.total_seats + 30);
+    assert.equal(event.seats_available, before.seats_available + 30);
+  });
+
 });

@@ -41,6 +41,13 @@ export const updateEventSchema = createEventSchema
 
 export type UpdateEventInput = z.infer<typeof updateEventSchema>;
 
+export const addSeatsSchema = z.object({
+  seats: z.number()
+    .int()
+    .min(1)
+    .max(2147483647),
+});
+
 export const listEventsSchema = z.object({
   page: z.coerce.number()
     .int()

@@ -70,6 +70,20 @@ export async function saveEvent(id: string, data: UpdateEventInput) {
   return result.rows[0] ?? null;
 }
 
+export async function increaseSeats(id: string, seats: number) {
+  const result = await pool.query<Event>(
+    `UPDATE events
+     SET total_seats = total_seats + $2,
+         seats_available = seats_available + $2,
+         updated_at = now()
+     WHERE id = $1 AND deleted_at IS NULL
+     RETURNING *`,
+    [id, seats],
+  );
+
+  return result.rows[0] ?? null;
+}
+
 export async function findEvents(filters: SearchEventsInput, offset: number) {
   const conditions = [
     'starts_at > now()',
