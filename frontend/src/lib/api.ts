@@ -14,7 +14,7 @@ export class ApiError extends Error {
   }
 }
 
-type Options = Omit<RequestInit, 'body'> & {
+export type Options = Omit<RequestInit, 'body'> & {
   body?: unknown;
   token?: string;
 };

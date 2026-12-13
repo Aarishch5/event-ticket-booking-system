@@ -13,6 +13,8 @@
   body { @apply m-0 min-w-80 bg-paper font-sans text-ink antialiased; }
   :focus-visible { outline: 3px solid #55731b; outline-offset: 4px; }
   nav a[aria-current='page'] { @apply underline underline-offset-4; }
+  button:not(:disabled) { cursor: pointer; }
+  button:disabled { @apply cursor-wait opacity-60; }
 }
 
 @layer components {

@@ -32,7 +32,7 @@ npm run dev
 
 Open http://localhost:5173. Vite forwards `/api` to the backend on port 3000. Database tables are created on backend startup.
 
-Frontend routes are placeholders for now. To change API settings, copy `frontend/.env.example` to `.env.local` inside `frontend/`. Never put secrets in `VITE_*` variables.
+Registration, login and logout work. Sessions last until expiry or the browser tab closes. Events, bookings and admin pages are protected placeholders. To change API settings, copy `frontend/.env.example` to `.env.local` inside `frontend/`. Never put secrets in `VITE_*` variables.
 
 ## API
 

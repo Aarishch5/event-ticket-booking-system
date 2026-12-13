@@ -1,29 +1,33 @@
 import { Route, Routes } from 'react-router';
 
+import { Auth } from './components/Auth';
+import { Guard } from './components/Guard';
 import { Layout } from './components/Layout';
 import { Home } from './pages/Home';
+import { Login } from './pages/Login';
 import { Page } from './pages/Page';
-
-const pages = [
-  ['login', 'Log in'],
-  ['register', 'Create an account'],
-  ['events', 'Upcoming events'],
-  ['bookings', 'My bookings'],
-  ['admin', 'Manage events'],
-];
 
 export function App() {
   return (
-    <Routes>
-      <Route element={<Layout />}>
-        <Route index element={<Home />} />
+    <Auth>
+      <Routes>
+        <Route element={<Layout />}>
+          <Route index element={<Home />} />
+          <Route path="login" element={<Login key="login" />} />
+          <Route path="register" element={<Login key="register" register />} />
 
-        {pages.map(([path, title]) => (
-          <Route key={path} path={path} element={<Page title={title} />} />
-        ))}
+          <Route element={<Guard />}>
+            <Route path="events" element={<Page title="Upcoming events" />} />
+            <Route path="bookings" element={<Page title="My bookings" />} />
+          </Route>
 
-        <Route path="*" element={<Page title="Page not found" description="Check the URL or return home." />} />
-      </Route>
-    </Routes>
+          <Route element={<Guard admin />}>
+            <Route path="admin" element={<Page title="Manage events" />} />
+          </Route>
+
+          <Route path="*" element={<Page title="Page not found" description="Check the URL or return home." />} />
+        </Route>
+      </Routes>
+    </Auth>
   );
 }
