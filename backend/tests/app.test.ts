@@ -169,6 +169,7 @@ test('backend API', async (context) => {
       ['GET', '/events'], ['GET', '/events/search'], ['GET', '/bookings/me'],
       ['POST', '/events'], ['PUT', `/events/${id}`], ['DELETE', `/events/${id}`],
       ['POST', `/events/${id}/add-seats`], ['POST', `/events/${id}/book`],
+      ['POST', `/bookings/${id}/cancel`],
     ];
     for (const [method, path] of routes) {
       await api(method, path, 401, undefined, '');
@@ -392,11 +393,14 @@ test('backend API', async (context) => {
     const newer = await book(second.id, 1, 201, reader.token);
     await book(second.id, 1);
 
-    await client.query(
-      "UPDATE bookings SET status = 'cancelled', cancelled_at = now(), booked_at = '2000-01-01' WHERE id = $1",
-      [older.id],
-    );
-    await client.query('UPDATE events SET seats_available = total_seats WHERE id = $1', [first.id]);
+    const cancelled = await api('POST', `/bookings/${older.id}/cancel`, 200, undefined, reader.token);
+    assert(cancelled.cancelled_at);
+    assert.deepEqual(cancelled, { ...older, status: 'cancelled', cancelled_at: cancelled.cancelled_at });
+    assert.equal((await readEvent(first.id)).seats_available, 10);
+    await api('POST', `/bookings/${older.id}/cancel`, 409, undefined, reader.token);
+    assert.equal((await readEvent(first.id)).seats_available, 10);
+
+    await client.query("UPDATE bookings SET booked_at = '2000-01-01' WHERE id = $1", [older.id]);
     await remove(first.id);
     await api('PUT', `/events/${second.id}`, 200, { ticket_price: 999 }, adminToken);
 
@@ -409,5 +413,57 @@ test('backend API', async (context) => {
     assert.equal(bookings[0].total_price, '250.50');
     assert.equal(bookings[1].status, 'cancelled');
     assert.equal(bookings[1].total_price, '501.00');
+  });
+
+  await context.test('rejects cancellation by another user or after the event starts', async () => {
+    const event = await createEvent();
+    const booking = await book(event.id, 2);
+    const before = await readEvent(event.id);
+
+    await api('POST', '/bookings/invalid/cancel', 400);
+    await api('POST', `/bookings/${randomUUID()}/cancel`, 404);
+    await api('POST', `/bookings/${booking.id}/cancel`, 404, undefined, adminToken);
+    assert.deepEqual(await readEvent(event.id), before);
+    assert.deepEqual(await readBookings(event.id), [booking]);
+
+    await client.query('UPDATE events SET starts_at = now() WHERE id = $1', [event.id]);
+    const started = await readEvent(event.id);
+
+    await api('POST', `/bookings/${booking.id}/cancel`, 409);
+    assert.deepEqual(await readEvent(event.id), started);
+    assert.deepEqual(await readBookings(event.id), [booking]);
+  });
+
+  await context.test('concurrent cancellations restore seats only once', async () => {
+    const event = await createEvent();
+    const booking = await book(event.id, 2);
+    const path = `/bookings/${booking.id}/cancel`;
+
+    const responses = await Promise.all([request('POST', path), request('POST', path)]);
+    assert.deepEqual(responses.map((response) => response.status).sort(), [200, 409]);
+    await Promise.all(responses.map((response) => response.json()));
+
+    const saved = await readEvent(event.id);
+    assert.equal(saved.seats_available, 10);
+    assert.equal(saved.total_seats, 10);
+    assert.equal((await readBookings(event.id))[0].status, 'cancelled');
+  });
+
+  await context.test('rolls back cancellation if restoring seats fails', async (testContext) => {
+    const event = await createEvent();
+    const booking = await book(event.id, 2);
+    const before = await readEvent(event.id);
+    testContext.mock.method(console, 'error', () => {});
+
+    await client.query(`ALTER TABLE events ADD CONSTRAINT test_cancel_restore
+      CHECK (id <> '${event.id}' OR seats_available <= 8)`);
+
+    try {
+      await api('POST', `/bookings/${booking.id}/cancel`, 500);
+      assert.deepEqual(await readEvent(event.id), before);
+      assert.deepEqual(await readBookings(event.id), [booking]);
+    } finally {
+      await client.query('ALTER TABLE events DROP CONSTRAINT test_cancel_restore');
+    }
   });
 });

@@ -65,3 +65,24 @@ export async function hasConfirmedBookings(client: PoolClient, eventId: string) 
 
   return result.rows.length > 0;
 }
+
+export async function findBooking(client: PoolClient, id: string, userId: string) {
+  const result = await client.query<Booking>(
+    'SELECT * FROM bookings WHERE id = $1 AND user_id = $2',
+    [id, userId],
+  );
+
+  return result.rows[0] ?? null;
+}
+
+export async function markCancelled(client: PoolClient, id: string, userId: string) {
+  const result = await client.query<Booking>(
+    `UPDATE bookings
+     SET status = 'cancelled', cancelled_at = now()
+     WHERE id = $1 AND user_id = $2 AND status = 'confirmed'
+     RETURNING *`,
+    [id, userId],
+  );
+
+  return result.rows[0] ?? null;
+}

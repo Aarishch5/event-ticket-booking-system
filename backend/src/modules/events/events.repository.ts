@@ -97,13 +97,13 @@ export async function lockEvent(client: PoolClient, id: string) {
   return result.rows[0] ?? null;
 }
 
-export async function decreaseSeats(client: PoolClient, id: string, tickets: number) {
+export async function changeSeats(client: PoolClient, id: string, seats: number) {
   await client.query(
     `UPDATE events
-     SET seats_available = seats_available - $2,
+     SET seats_available = seats_available + $2,
          updated_at = now()
      WHERE id = $1`,
-    [id, tickets],
+    [id, seats],
   );
 }
 
