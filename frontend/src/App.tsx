@@ -24,7 +24,7 @@ export function App() {
           </Route>
 
           <Route element={<Guard admin />}>
-            <Route path="admin" element={<Page title="Manage events" />} />
+            <Route path="admin" element={<Events admin />} />
           </Route>
 
           <Route path="*" element={<Page title="Page not found" description="Check the URL or return home." />} />

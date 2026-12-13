@@ -3,19 +3,10 @@ import { useSearchParams } from 'react-router';
 
 import { useAuth } from '../components/Auth';
 import { Book } from '../components/Book';
+import { Manage } from '../components/Manage';
 import { ApiError } from '../lib/api';
 import { money } from '../lib/money';
-
-type Event = {
-  id: string;
-  event_code: string;
-  name: string;
-  venue: string;
-  category: string;
-  starts_at: string;
-  ticket_price: string;
-  seats_available: number;
-};
+import type { Event } from '../lib/event';
 
 const fields = [
   ['name', 'Event name', 'text'],
@@ -27,7 +18,7 @@ const fields = [
   ['max_price', 'Max price (₹)', 'number'],
 ];
 
-export function Events() {
+export function Events({ admin = false }: { admin?: boolean }) {
   const { request } = useAuth();
   const [params, setParams] = useSearchParams();
   const [events, setEvents] = useState<Event[] | null>(null);
@@ -105,7 +96,9 @@ export function Events() {
 
   return (
     <>
-      <h1 className="mb-6 text-3xl font-bold">Upcoming events</h1>
+      <h1 className="mb-6 text-3xl font-bold">{admin ? 'Manage events' : 'Upcoming events'}</h1>
+
+      {admin && <div className="mb-6"><Manage refresh={refresh} /></div>}
 
       <form key={params.toString()} onSubmit={search} className="mb-8 space-y-4 rounded-xl border border-line bg-white p-5">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -148,7 +141,7 @@ export function Events() {
               <p className="text-lg font-semibold">{money(event.ticket_price)}</p>
               <p>{event.seats_available ? `${event.seats_available} seats available` : 'Sold out'}</p>
               <p className="text-sm text-muted">{event.event_code}</p>
-              <Book event={event} refresh={refresh} />
+              {admin ? <Manage event={event} refresh={refresh} /> : <Book event={event} refresh={refresh} />}
             </article>
           ))}
         </div>

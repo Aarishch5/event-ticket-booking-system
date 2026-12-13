@@ -2,7 +2,7 @@
 
 An app to find events and book tickets. Built with React, Vite and Tailwind, with an Express, TypeScript and PostgreSQL backend.
 
-Signup, login, event search, booking and cancellation are ready. The admin page is next.
+Signup, login, event search, booking and cancellation are ready. Admins can create, edit and delete upcoming events, and add seats.
 
 ## Setup
 

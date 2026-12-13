@@ -198,12 +198,17 @@ describe('authentication', () => {
   it.each([
     ['user', 'Access denied'],
     ['admin', 'Manage events'],
-  ])('checks admin access for %s', (role, title) => {
+  ])('checks admin access for %s', async (role, title) => {
     sessionStorage.setItem('session', JSON.stringify(session(role)));
     open('/admin');
 
     expect(screen.getByRole('heading', { name: title })).toBeInTheDocument();
     expect(Boolean(screen.queryByRole('link', { name: 'Admin' }))).toBe(role === 'admin');
+
+    if (role === 'admin') {
+      await screen.findByText('No events found.');
+      expect(screen.getByRole('button', { name: 'Create event' })).toBeInTheDocument();
+    } else expect(fetch).not.toHaveBeenCalled();
   });
 
 });
