@@ -28,6 +28,19 @@ export const createEventSchema = z.object({
 
 export type CreateEventInput = z.infer<typeof createEventSchema>;
 
+export const eventParamsSchema = z.object({
+  id: z.uuid('Invalid event ID'),
+});
+
+export const updateEventSchema = createEventSchema
+  .omit({ total_seats: true })
+  .partial()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: 'Provide at least one event field to update',
+  });
+
+export type UpdateEventInput = z.infer<typeof updateEventSchema>;
+
 export const listEventsSchema = z.object({
   page: z.coerce.number()
     .int()

@@ -1,7 +1,7 @@
 import type { Request, Response } from 'express';
 
-import { createEvent, getEvents } from './events.service.js';
-import { listEventsSchema, searchEventsSchema } from './events.schema.js';
+import { createEvent, getEvents, updateEvent } from './events.service.js';
+import { listEventsSchema, searchEventsSchema, eventParamsSchema } from './events.schema.js';
 
 export async function create(req: Request, res: Response) {
   const event = await createEvent(req.body, req.user!.user_id);
@@ -31,4 +31,12 @@ export async function search(req: Request, res: Response) {
     page: filters.page,
     limit: filters.limit,
   });
+}
+
+export async function update(req: Request, res: Response) {
+  const { id } = eventParamsSchema.parse(req.params);
+
+  const event = await updateEvent(id, req.body);
+
+  res.json(event);
 }

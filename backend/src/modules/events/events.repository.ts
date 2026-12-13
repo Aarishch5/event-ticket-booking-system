@@ -1,6 +1,6 @@
 import { pool } from '../../db/pool.js';
 
-import type { CreateEventInput, SearchEventsInput } from './events.schema.js';
+import type { CreateEventInput, SearchEventsInput, UpdateEventInput } from './events.schema.js';
 
 interface Event {
   id: string;
@@ -38,6 +38,32 @@ export async function insertEvent(data: CreateEventInput, userId: string) {
       data.ticket_price,
       data.total_seats,
       userId,
+    ],
+  );
+
+  return result.rows[0] ?? null;
+}
+
+export async function saveEvent(id: string, data: UpdateEventInput) {
+  const result = await pool.query<Event>(
+    `UPDATE events
+     SET event_code = COALESCE($2, event_code),
+         name = COALESCE($3, name),
+         venue = COALESCE($4, venue),
+         category = COALESCE($5, category),
+         starts_at = COALESCE($6, starts_at),
+         ticket_price = COALESCE($7, ticket_price),
+         updated_at = now()
+     WHERE id = $1 AND deleted_at IS NULL
+     RETURNING *`,
+    [
+      id,
+      data.event_code,
+      data.name,
+      data.venue,
+      data.category,
+      data.starts_at,
+      data.ticket_price,
     ],
   );
 

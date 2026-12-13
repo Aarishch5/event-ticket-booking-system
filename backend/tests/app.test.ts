@@ -18,6 +18,32 @@ import { validate } from '../src/middleware/validate.js';
 import { authenticate, requireAdmin } from '../src/middleware/auth.js';
 import { generateToken } from '../src/utils/jwt.js';
 
+function request(url: string, method = 'GET', body?: object, token?: string) {
+  return fetch(url, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+async function readResponse(response: Response, status: number) {
+  assert.equal(response.status, status);
+
+  return response.json();
+}
+
+function checkToken(token: string, user: { id: string; role: string }) {
+  const claims = jwt.verify(token, process.env.JWT_SECRET!, { algorithms: ['HS256'] });
+
+  assert(typeof claims === 'object');
+  assert.equal(claims.user_id, user.id);
+  assert.equal(claims.role, user.role);
+  assert.equal(claims.exp! - claims.iat!, 24 * 60 * 60);
+}
+
 async function startServer(app: Express, context: TestContext) {
   const server = app.listen(0, '127.0.0.1');
   context.after(() => server.close());
@@ -30,23 +56,21 @@ async function startServer(app: Express, context: TestContext) {
   return `http://127.0.0.1:${address.port}`;
 }
 
-test('GET /api/health returns ok', async (context) => {
+test('health check returns ok', async (context) => {
   const url = await startServer(app, context);
   const response = await fetch(`${url}/api/health`);
 
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { status: 'ok' });
+  assert.deepEqual(await readResponse(response, 200), { status: 'ok' });
 });
 
-test('unknown routes return a JSON 404', async (context) => {
+test('unknown routes return 404', async (context) => {
   const url = await startServer(app, context);
   const response = await fetch(`${url}/missing`);
 
-  assert.equal(response.status, 404);
-  assert.deepEqual(await response.json(), { message: 'Route not found' });
+  assert.deepEqual(await readResponse(response, 404), { message: 'Route not found' });
 });
 
-test('invalid JSON returns a clear error', async (context) => {
+test('rejects invalid JSON', async (context) => {
   const url = await startServer(app, context);
   const response = await fetch(`${url}/api/health`, {
     method: 'POST',
@@ -54,23 +78,17 @@ test('invalid JSON returns a clear error', async (context) => {
     body: '{invalid',
   });
 
-  assert.equal(response.status, 400);
-  assert.deepEqual(await response.json(), { message: 'Invalid JSON body' });
+  assert.deepEqual(await readResponse(response, 400), { message: 'Invalid JSON body' });
 });
 
-test('oversized requests return a JSON error', async (context) => {
+test('rejects oversized requests', async (context) => {
   const url = await startServer(app, context);
-  const response = await fetch(`${url}/api/health`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'a'.repeat(101 * 1024) }),
-  });
+  const response = await request(`${url}/api/health`, 'POST', { name: 'a'.repeat(101 * 1024) });
 
-  assert.equal(response.status, 413);
-  assert.deepEqual(await response.json(), { message: 'Request body is too large' });
+  assert.deepEqual(await readResponse(response, 413), { message: 'Request body is too large' });
 });
 
-test('validation rejects invalid fields and passes parsed data to the route', async (context) => {
+test('validates and trims request data', async (context) => {
   const testApp = express();
   const schema = z.object({ name: z.string().trim().min(1, 'Name is required') });
 
@@ -80,29 +98,19 @@ test('validation rejects invalid fields and passes parsed data to the route', as
 
   const url = await startServer(testApp, context);
 
-  const invalid = await fetch(`${url}/test`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: ' ' }),
-  });
+  const invalid = await request(`${url}/test`, 'POST', { name: ' ' });
 
-  assert.equal(invalid.status, 400);
-  assert.deepEqual(await invalid.json(), {
+  assert.deepEqual(await readResponse(invalid, 400), {
     message: 'Validation failed',
     errors: [{ field: 'name', message: 'Name is required' }],
   });
 
-  const valid = await fetch(`${url}/test`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: ' Aarish ' }),
-  });
+  const valid = await request(`${url}/test`, 'POST', { name: ' Aarish ' });
 
-  assert.equal(valid.status, 200);
-  assert.deepEqual(await valid.json(), { name: 'Aarish' });
+  assert.deepEqual(await readResponse(valid, 200), { name: 'Aarish' });
 });
 
-test('unexpected errors do not expose internal details', async (context) => {
+test('hides internal error details', async (context) => {
   context.mock.method(console, 'error', () => {});
 
   const testApp = express();
@@ -114,11 +122,10 @@ test('unexpected errors do not expose internal details', async (context) => {
   const url = await startServer(testApp, context);
   const response = await fetch(`${url}/test`);
 
-  assert.equal(response.status, 500);
-  assert.deepEqual(await response.json(), { message: 'Internal server error' });
+  assert.deepEqual(await readResponse(response, 500), { message: 'Internal server error' });
 });
 
-test('authentication and admin access', async (context) => {
+test('auth middleware', async (context) => {
   const testApp = express();
   testApp.get('/profile', authenticate, (req, res) => res.json(req.user));
   testApp.get('/admin', authenticate, requireAdmin, (req, res) => res.json({ status: 'ok' }));
@@ -130,27 +137,25 @@ test('authentication and admin access', async (context) => {
   const userId = randomUUID();
   const token = generateToken(userId, 'user', secret);
 
-  await context.test('attaches the verified user and accepts a case-insensitive Bearer scheme', async () => {
+  await context.test('accepts a valid bearer token', async () => {
     const response = await fetch(`${url}/profile`, {
       headers: { Authorization: `bearer ${token}` },
     });
 
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { user_id: userId, role: 'user' });
+    assert.deepEqual(await readResponse(response, 200), { user_id: userId, role: 'user' });
   });
 
-  await context.test('rejects missing or malformed authorization headers', async () => {
+  await context.test('rejects missing or malformed auth headers', async () => {
     for (const authorization of ['', 'Bearer', `Basic ${token}`, `Bearer ${token} extra`]) {
       const response = await fetch(`${url}/profile`, {
         headers: authorization ? { Authorization: authorization } : {},
       });
 
-      assert.equal(response.status, 401);
-      assert.deepEqual(await response.json(), { message: 'Authentication required' });
+      assert.deepEqual(await readResponse(response, 401), { message: 'Authentication required' });
     }
   });
 
-  await context.test('rejects invalid signatures, expiry, algorithms and claims', async () => {
+  await context.test('rejects invalid or expired tokens', async () => {
     const payload = { user_id: userId, role: 'user' };
     const tokens = [
       'invalid-token',
@@ -168,43 +173,33 @@ test('authentication and admin access', async (context) => {
     ];
 
     for (const invalidToken of tokens) {
-      const response = await fetch(`${url}/profile`, {
-        headers: { Authorization: `Bearer ${invalidToken}` },
-      });
+      const response = await request(`${url}/profile`, 'GET', undefined, invalidToken);
 
-      assert.equal(response.status, 401);
-      assert.deepEqual(await response.json(), { message: 'Invalid or expired token' });
+      assert.deepEqual(await readResponse(response, 401), { message: 'Invalid or expired token' });
     }
   });
 
-  await context.test('rejects regular users on admin routes', async () => {
-    const response = await fetch(`${url}/admin`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
+  await context.test('blocks users from admin routes', async () => {
+    const response = await request(`${url}/admin`, 'GET', undefined, token);
 
-    assert.equal(response.status, 403);
-    assert.deepEqual(await response.json(), { message: 'Admin access required' });
+    assert.deepEqual(await readResponse(response, 403), { message: 'Admin access required' });
   });
 
-  await context.test('allows admins on admin routes', async () => {
+  await context.test('allows admin access', async () => {
     const adminToken = generateToken(userId, 'admin', secret);
-    const response = await fetch(`${url}/admin`, {
-      headers: { Authorization: `Bearer ${adminToken}` },
-    });
+    const response = await request(`${url}/admin`, 'GET', undefined, adminToken);
 
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { status: 'ok' });
+    assert.deepEqual(await readResponse(response, 200), { status: 'ok' });
   });
 
-  await context.test('requires authentication before checking the admin role', async () => {
+  await context.test('requires authentication before admin access', async () => {
     const response = await fetch(`${url}/admin-only`);
 
-    assert.equal(response.status, 401);
-    assert.deepEqual(await response.json(), { message: 'Authentication required' });
+    assert.deepEqual(await readResponse(response, 401), { message: 'Authentication required' });
   });
 });
 
-test('database and authentication', async (context) => {
+test('database and API', async (context) => {
   const schema = `test_${randomUUID().replaceAll('-', '')}`;
   const client = new Client();
   await client.connect();
@@ -238,22 +233,14 @@ test('database and authentication', async (context) => {
   const password = 'TestPassword1!';
 
   function register(body: object) {
-    return fetch(`${url}/api/auth/register`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    return request(`${url}/api/auth/register`, 'POST', body);
   }
 
   function login(body: object) {
-    return fetch(`${url}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    return request(`${url}/api/auth/login`, 'POST', body);
   }
 
-  await context.test('saves a normal user and returns a signed token', async () => {
+  await context.test('registers a user with a hashed password and token', async () => {
     const response = await register({
       name: ' Aarish ',
       email: ' Aarish@Example.com ',
@@ -261,8 +248,7 @@ test('database and authentication', async (context) => {
       role: 'admin',
     });
 
-    assert.equal(response.status, 201);
-    const body = await response.json();
+    const body = await readResponse(response, 201);
     assert.equal(body.user.name, 'Aarish');
     assert.equal(body.user.email, 'aarish@example.com');
     assert.equal(body.user.role, 'user');
@@ -275,20 +261,15 @@ test('database and authentication', async (context) => {
     assert.equal(await bcrypt.compare(password, result.rows[0].password_hash), true);
     assert.equal(bcrypt.getRounds(result.rows[0].password_hash), 10);
 
-    const claims = jwt.verify(body.token, process.env.JWT_SECRET!, { algorithms: ['HS256'] });
-    assert(typeof claims === 'object');
-    assert.equal(claims.user_id, body.user.id);
-    assert.equal(claims.role, 'user');
-    assert.equal(claims.exp! - claims.iat!, 24 * 60 * 60);
+    checkToken(body.token, body.user);
   });
 
-  await context.test('rejects the same email with different casing', async () => {
+  await context.test('rejects duplicate emails', async () => {
     const response = await register({ name: 'Aarish', email: 'AARISH@EXAMPLE.COM', password });
-    assert.equal(response.status, 409);
-    assert.deepEqual(await response.json(), { message: 'Email is already registered' });
+    assert.deepEqual(await readResponse(response, 409), { message: 'Email is already registered' });
   });
 
-  await context.test('rejects invalid input before saving a user', async () => {
+  await context.test('rejects invalid registration data', async () => {
     const before = await client.query('SELECT count(*) FROM users');
     for (const changes of [
       { name: ' ' },
@@ -303,16 +284,14 @@ test('database and authentication', async (context) => {
         password,
         ...changes,
       });
-      assert.equal(response.status, 400);
-      assert.equal((await response.json()).message, 'Validation failed');
+      assert.equal((await readResponse(response, 400)).message, 'Validation failed');
     }
     const missing = await register({});
-    assert.equal(missing.status, 400);
-    await missing.json();
+    await readResponse(missing, 400);
     assert.deepEqual((await client.query('SELECT count(*) FROM users')).rows, before.rows);
   });
 
-  await context.test('allows only one concurrent registration for an email', async () => {
+  await context.test('prevents duplicate concurrent registrations', async () => {
     const responses = await Promise.all([
       register({ name: 'First user', email: 'concurrent@example.com', password }),
       register({ name: 'Second user', email: 'CONCURRENT@example.com', password }),
@@ -326,25 +305,20 @@ test('database and authentication', async (context) => {
     assert.equal(result.rows[0].count, '1');
   });
 
-  await context.test('logs in with a normalized email and returns a signed token', async () => {
+  await context.test('logs in with a normalized email', async () => {
     const response = await login({ email: ' AARISH@EXAMPLE.COM ', password, role: 'admin' });
 
-    assert.equal(response.status, 200);
-    const body = await response.json();
+    const body = await readResponse(response, 200);
     assert.equal(body.user.name, 'Aarish');
     assert.equal(body.user.email, 'aarish@example.com');
     assert.equal(body.user.role, 'user');
     assert.equal(body.user.password_hash, undefined);
     assert.equal(body.user.password, undefined);
 
-    const claims = jwt.verify(body.token, process.env.JWT_SECRET!, { algorithms: ['HS256'] });
-    assert(typeof claims === 'object');
-    assert.equal(claims.user_id, body.user.id);
-    assert.equal(claims.role, 'user');
-    assert.equal(claims.exp! - claims.iat!, 24 * 60 * 60);
+    checkToken(body.token, body.user);
   });
 
-  await context.test('returns the same error for an unknown email or wrong password', async () => {
+  await context.test('rejects incorrect login credentials', async () => {
     for (const credentials of [
       { email: 'missing@example.com', password },
       { email: 'aarish@example.com', password: 'wrong' },
@@ -352,12 +326,11 @@ test('database and authentication', async (context) => {
     ]) {
       const response = await login(credentials);
 
-      assert.equal(response.status, 401);
-      assert.deepEqual(await response.json(), { message: 'Invalid email or password' });
+      assert.deepEqual(await readResponse(response, 401), { message: 'Invalid email or password' });
     }
   });
 
-  await context.test('rejects missing or invalid login fields', async () => {
+  await context.test('validates login fields', async () => {
     for (const body of [
       {},
       { email: 'invalid', password },
@@ -367,22 +340,18 @@ test('database and authentication', async (context) => {
     ]) {
       const response = await login(body);
 
-      assert.equal(response.status, 400);
-      assert.equal((await response.json()).message, 'Validation failed');
+      assert.equal((await readResponse(response, 400)).message, 'Validation failed');
     }
   });
 
-  await context.test('uses the stored role when an admin logs in', async () => {
+  await context.test('uses the stored admin role', async () => {
     await client.query('UPDATE users SET role = $1 WHERE email = $2', ['admin', 'aarish@example.com']);
     const response = await login({ email: 'aarish@example.com', password, role: 'user' });
 
-    assert.equal(response.status, 200);
-    const body = await response.json();
+    const body = await readResponse(response, 200);
     assert.equal(body.user.role, 'admin');
 
-    const claims = jwt.verify(body.token, process.env.JWT_SECRET!, { algorithms: ['HS256'] });
-    assert(typeof claims === 'object');
-    assert.equal(claims.role, 'admin');
+    checkToken(body.token, body.user);
   });
 
   const admin = await client.query('SELECT id FROM users WHERE email = $1', ['aarish@example.com']);
@@ -399,7 +368,7 @@ test('database and authentication', async (context) => {
     );
   }
 
-  await context.test('stores event details and preserves rows when the migration is rerun', async () => {
+  await context.test('reruns the migration without losing events', async () => {
     const result = await createEvent('CONF-2030');
     const event = result.rows[0];
 
@@ -417,7 +386,7 @@ test('database and authentication', async (context) => {
     assert.deepEqual(saved.rows[0], event);
   });
 
-  await context.test('rejects duplicate event codes on creation and update', async () => {
+  await context.test('enforces unique event codes', async () => {
     await assert.rejects(createEvent('conf-2030'), { code: '23505' });
 
     const result = await createEvent('SECOND-EVENT');
@@ -427,7 +396,7 @@ test('database and authentication', async (context) => {
     );
   });
 
-  await context.test('rejects invalid prices, seat counts and missing creators', async () => {
+  await context.test('enforces event database constraints', async () => {
     for (const [price, total, available] of [
       ['-1.00', 100, 100],
       ['10.00', -1, 0],
@@ -464,14 +433,7 @@ test('database and authentication', async (context) => {
   };
 
   function postEvent(body: object, token = adminToken) {
-    return fetch(`${url}/api/events`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify(body),
-    });
+    return request(`${url}/api/events`, 'POST', body, token);
   }
 
   await context.test('only admins can create events', async () => {
@@ -479,14 +441,13 @@ test('database and authentication', async (context) => {
 
     for (const [token, status] of [['', 401], ['invalid-token', 401], [userToken, 403]] as const) {
       const response = await postEvent(eventInput, token);
-      assert.equal(response.status, status);
-      await response.json();
+      await readResponse(response, status);
     }
 
     assert.deepEqual((await client.query('SELECT count(*) FROM events')).rows, before.rows);
   });
 
-  await context.test('creates an event with the authenticated creator and full seat availability', async () => {
+  await context.test('creates an event with the correct owner and seats', async () => {
     const response = await postEvent({
       ...eventInput,
       created_by: randomUUID(),
@@ -494,8 +455,7 @@ test('database and authentication', async (context) => {
       deleted_at: new Date().toISOString(),
     });
 
-    assert.equal(response.status, 201);
-    const event = await response.json();
+    const event = await readResponse(response, 201);
     assert.equal(event.event_code, 'API-CONF');
     assert.equal(event.name, 'Tech Conference');
     assert.equal(event.venue, 'Delhi');
@@ -511,14 +471,13 @@ test('database and authentication', async (context) => {
     assert.deepEqual(JSON.parse(JSON.stringify(saved.rows[0])), event);
   });
 
-  await context.test('returns a conflict for an existing event code', async () => {
+  await context.test('returns 409 for duplicate event codes', async () => {
     const response = await postEvent({ ...eventInput, event_code: ' api-conf ' });
 
-    assert.equal(response.status, 409);
-    assert.deepEqual(await response.json(), { message: 'Event code is already in use' });
+    assert.deepEqual(await readResponse(response, 409), { message: 'Event code is already in use' });
   });
 
-  await context.test('rejects invalid event fields without creating rows', async () => {
+  await context.test('rejects invalid event data', async () => {
     const before = await client.query('SELECT count(*) FROM events');
 
     for (const changes of [
@@ -542,28 +501,25 @@ test('database and authentication', async (context) => {
       { total_seats: '100' },
     ]) {
       const response = await postEvent({ ...eventInput, ...changes });
-      assert.equal(response.status, 400);
-      assert.equal((await response.json()).message, 'Validation failed');
+      assert.equal((await readResponse(response, 400)).message, 'Validation failed');
     }
 
     const missing = await postEvent({});
-    assert.equal(missing.status, 400);
-    await missing.json();
+    await readResponse(missing, 400);
     assert.deepEqual((await client.query('SELECT count(*) FROM events')).rows, before.rows);
   });
 
-  await context.test('allows free events and zero initial seats', async () => {
+  await context.test('allows free events with no seats', async () => {
     const response = await postEvent({
       ...eventInput, event_code: 'api-free', ticket_price: 0, total_seats: 0,
     });
 
-    assert.equal(response.status, 201);
-    const event = await response.json();
+    const event = await readResponse(response, 201);
     assert.equal(event.ticket_price, '0.00');
     assert.equal(event.seats_available, 0);
   });
 
-  await context.test('creates only one event when the same code is submitted concurrently', async () => {
+  await context.test('prevents duplicate concurrent events', async () => {
     const responses = await Promise.all([
       postEvent({ ...eventInput, event_code: 'API-RACE' }),
       postEvent({ ...eventInput, event_code: 'api-race' }),
@@ -576,20 +532,17 @@ test('database and authentication', async (context) => {
   });
 
   function getEvents(query = '', token = userToken) {
-    return fetch(`${url}/api/events${query}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
+    return request(`${url}/api/events${query}`, 'GET', undefined, token);
   }
 
-  await context.test('requires a valid token to list events', async () => {
+  await context.test('requires login to list events', async () => {
     for (const token of ['', 'invalid-token']) {
       const response = await getEvents('', token);
-      assert.equal(response.status, 401);
-      await response.json();
+      await readResponse(response, 401);
     }
   });
 
-  await context.test('lists upcoming events for users and admins, including sold-out events', async () => {
+  await context.test('lists upcoming events, including sold-out events', async () => {
     await createEvent('LIST-PAST');
     await createEvent('LIST-STARTED');
     await createEvent('LIST-DELETED');
@@ -599,9 +552,7 @@ test('database and authentication', async (context) => {
 
     for (const token of [userToken, adminToken]) {
       const response = await getEvents('', token);
-      assert.equal(response.status, 200);
-
-      const body = await response.json();
+      const body = await readResponse(response, 200);
       assert.equal(body.page, 1);
       assert.equal(body.limit, 10);
       assert.equal(body.events.length, 6);
@@ -612,7 +563,7 @@ test('database and authentication', async (context) => {
     }
   });
 
-  await context.test('paginates in date order with stable ordering for matching dates', async () => {
+  await context.test('paginates events in a stable order', async () => {
     const expected = await client.query(
       `SELECT id FROM events
        WHERE starts_at > now() AND deleted_at IS NULL
@@ -622,9 +573,7 @@ test('database and authentication', async (context) => {
 
     for (let page = 1; page <= 3; page++) {
       const response = await getEvents(`?page=${page}&limit=2`);
-      assert.equal(response.status, 200);
-
-      const body = await response.json();
+      const body = await readResponse(response, 200);
       assert.equal(body.page, page);
       assert.equal(body.limit, 2);
       assert.equal(body.events.length, 2);
@@ -633,28 +582,25 @@ test('database and authentication', async (context) => {
 
     assert.deepEqual(ids, expected.rows.map((event) => event.id));
     const response = await getEvents('?page=4&limit=2');
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { events: [], page: 4, limit: 2 });
+    assert.deepEqual(await readResponse(response, 200), { events: [], page: 4, limit: 2 });
   });
 
-  await context.test('rejects invalid event pagination', async () => {
+  await context.test('validates pagination', async () => {
     for (const query of [
       '?page=0', '?page=-1', '?page=1.5', '?page=abc', '?page=',
       '?page=2147483648', '?page=1&page=2',
       '?limit=0', '?limit=-1', '?limit=1.5', '?limit=abc', '?limit=101',
     ]) {
       const response = await getEvents(query);
-      assert.equal(response.status, 400);
-      assert.equal((await response.json()).message, 'Validation failed');
+      assert.equal((await readResponse(response, 400)).message, 'Validation failed');
     }
   });
 
-  await context.test('returns an empty list when no upcoming events remain', async () => {
+  await context.test('returns an empty list when no events are upcoming', async () => {
     await client.query("UPDATE events SET starts_at = now() - interval '1 day'");
     const response = await getEvents();
 
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { events: [], page: 1, limit: 10 });
+    assert.deepEqual(await readResponse(response, 200), { events: [], page: 1, limit: 10 });
   });
 
   const year = new Date().getUTCFullYear() + 1;
@@ -685,17 +631,23 @@ test('database and authentication', async (context) => {
     return getEvents(`/search?${new URLSearchParams(filters)}`, token);
   }
 
-  await context.test('requires authentication for event search and allows users and admins', async () => {
+  async function checkSearch(filters: Record<string, string>, expected: string[]) {
+    const response = await searchEvents(filters);
+    const body = await readResponse(response, 200);
+    const codes = body.events.map((event: { event_code: string }) => event.event_code);
+
+    assert.deepEqual(codes.sort(), expected);
+  }
+
+  await context.test('requires login to search events', async () => {
     for (const token of ['', 'invalid-token']) {
       const response = await searchEvents({}, token);
-      assert.equal(response.status, 401);
-      await response.json();
+      await readResponse(response, 401);
     }
 
     for (const token of [userToken, adminToken]) {
       const response = await searchEvents({}, token);
-      assert.equal(response.status, 200);
-      const body = await response.json();
+      const body = await readResponse(response, 200);
       assert.equal(body.events.length, 5);
       assert.equal(body.page, 1);
       assert.equal(body.limit, 10);
@@ -703,57 +655,30 @@ test('database and authentication', async (context) => {
     }
   });
 
-  await context.test('filters by name, venue and category without case sensitivity', async () => {
-    const cases: [Record<string, string>, string[]][] = [
-      [{ name: ' sUmMiT ' }, ['SEARCH-A', 'SEARCH-E']],
-      [{ venue: 'delHI' }, ['SEARCH-A', 'SEARCH-B', 'SEARCH-D', 'SEARCH-E']],
-      [{ category: 'CONFERENCE' }, ['SEARCH-A', 'SEARCH-D', 'SEARCH-E']],
-      [{ name: '100%_' }, ['SEARCH-D']],
-      [{ name: "' OR 1=1 --" }, []],
-      [{ venue: 'unknown' }, []],
-    ];
-
-    for (const [filters, expected] of cases) {
-      const response = await searchEvents(filters);
-      assert.equal(response.status, 200);
-      const body = await response.json();
-      assert.deepEqual(body.events.map((event: { event_code: string }) => event.event_code).sort(), expected);
-    }
+  await context.test('searches name, venue and category', async () => {
+    await checkSearch({ name: ' sUmMiT ' }, ['SEARCH-A', 'SEARCH-E']);
+    await checkSearch({ venue: 'delHI' }, ['SEARCH-A', 'SEARCH-B', 'SEARCH-D', 'SEARCH-E']);
+    await checkSearch({ category: 'CONFERENCE' }, ['SEARCH-A', 'SEARCH-D', 'SEARCH-E']);
+    await checkSearch({ name: '100%_' }, ['SEARCH-D']);
+    await checkSearch({ name: "' OR 1=1 --" }, []);
+    await checkSearch({ venue: 'unknown' }, []);
   });
 
-  await context.test('includes both dates in UTC and supports one-sided date ranges', async () => {
-    const cases: [Record<string, string>, string[]][] = [
-      [{ date_from: from, date_to: to }, ['SEARCH-A', 'SEARCH-B', 'SEARCH-E']],
-      [{ date_from: from, date_to: from }, ['SEARCH-A', 'SEARCH-E']],
-      [{ date_from: `${year}-01-12` }, ['SEARCH-C']],
-      [{ date_to: `${year}-01-09` }, ['SEARCH-D']],
-    ];
-
-    for (const [filters, expected] of cases) {
-      const response = await searchEvents(filters);
-      assert.equal(response.status, 200);
-      const body = await response.json();
-      assert.deepEqual(body.events.map((event: { event_code: string }) => event.event_code).sort(), expected);
-    }
+  await context.test('searches inclusive UTC date ranges', async () => {
+    await checkSearch({ date_from: from, date_to: to }, ['SEARCH-A', 'SEARCH-B', 'SEARCH-E']);
+    await checkSearch({ date_from: from, date_to: from }, ['SEARCH-A', 'SEARCH-E']);
+    await checkSearch({ date_from: `${year}-01-12` }, ['SEARCH-C']);
+    await checkSearch({ date_to: `${year}-01-09` }, ['SEARCH-D']);
   });
 
-  await context.test('includes price boundaries and supports one-sided price ranges', async () => {
-    const cases: [Record<string, string>, string[]][] = [
-      [{ min_price: '100', max_price: '250.50' }, ['SEARCH-A', 'SEARCH-B', 'SEARCH-E']],
-      [{ min_price: '100', max_price: '100' }, ['SEARCH-A', 'SEARCH-E']],
-      [{ min_price: '500' }, ['SEARCH-C']],
-      [{ max_price: '0' }, ['SEARCH-D']],
-    ];
-
-    for (const [filters, expected] of cases) {
-      const response = await searchEvents(filters);
-      assert.equal(response.status, 200);
-      const body = await response.json();
-      assert.deepEqual(body.events.map((event: { event_code: string }) => event.event_code).sort(), expected);
-    }
+  await context.test('searches inclusive price ranges', async () => {
+    await checkSearch({ min_price: '100', max_price: '250.50' }, ['SEARCH-A', 'SEARCH-B', 'SEARCH-E']);
+    await checkSearch({ min_price: '100', max_price: '100' }, ['SEARCH-A', 'SEARCH-E']);
+    await checkSearch({ min_price: '500' }, ['SEARCH-C']);
+    await checkSearch({ max_price: '0' }, ['SEARCH-D']);
   });
 
-  await context.test('combines all filters and paginates matching events consistently', async () => {
+  await context.test('combines filters with pagination', async () => {
     const filters = {
       name: 'tech', venue: 'delhi', category: 'conference',
       date_from: from, date_to: to, min_price: '100', max_price: '100', limit: '1',
@@ -762,8 +687,7 @@ test('database and authentication', async (context) => {
 
     for (const page of [1, 2, 3]) {
       const response = await searchEvents({ ...filters, page: String(page) });
-      assert.equal(response.status, 200);
-      const body = await response.json();
+      const body = await readResponse(response, 200);
       assert.equal(body.page, page);
       assert.equal(body.limit, 1);
       assert.deepEqual(body.events.map((event: { id: string }) => event.id),
@@ -771,7 +695,7 @@ test('database and authentication', async (context) => {
     }
   });
 
-  await context.test('rejects invalid search fields, reversed ranges and pagination', async () => {
+  await context.test('rejects invalid search filters', async () => {
     const cases: Record<string, string>[] = [
       { name: ' ' }, { name: 'A'.repeat(201) }, { venue: ' ' }, { category: ' ' },
       { date_from: 'invalid' }, { date_to: `${year}-02-30` },
@@ -784,12 +708,153 @@ test('database and authentication', async (context) => {
 
     for (const filters of cases) {
       const response = await searchEvents(filters);
-      assert.equal(response.status, 400);
-      assert.equal((await response.json()).message, 'Validation failed');
+      assert.equal((await readResponse(response, 400)).message, 'Validation failed');
     }
 
     const repeated = await getEvents('/search?min_price=1&min_price=2');
-    assert.equal(repeated.status, 400);
-    await repeated.json();
+    await readResponse(repeated, 400);
+  });
+
+  const created = await postEvent({ ...eventInput, event_code: 'UPDATE-EVENT' });
+  const original = await readResponse(created, 201);
+  await client.query('UPDATE events SET seats_available = 80 WHERE id = $1', [original.id]);
+
+  function updateEvent(id: string, body: object, token = adminToken) {
+    return request(`${url}/api/events/${id}`, 'PUT', body, token);
+  }
+
+  async function readEvent(id: string) {
+    const result = await client.query('SELECT * FROM events WHERE id = $1', [id]);
+
+    return JSON.parse(JSON.stringify(result.rows[0]));
+  }
+
+  await context.test('only admins can update events', async () => {
+    for (const [token, status] of [['', 401], ['invalid-token', 401], [userToken, 403]] as const) {
+      const response = await updateEvent(original.id, { name: 'Changed' }, token);
+
+      await readResponse(response, status);
+    }
+
+    assert.equal((await readEvent(original.id)).name, original.name);
+  });
+
+  await context.test('updates details without changing seats or ownership', async () => {
+    const startsAt = new Date(Date.now() + 2 * 86400000).toISOString();
+    const response = await updateEvent(original.id, {
+      event_code: ' updated-event ',
+      name: ' Updated Conference ',
+      venue: ' Mumbai ',
+      category: ' workshop ',
+      starts_at: startsAt,
+      ticket_price: 300.25,
+      total_seats: 999,
+      seats_available: 999,
+      created_by: randomUUID(),
+      deleted_at: new Date().toISOString(),
+      created_at: '2000-01-01T00:00:00Z',
+      updated_at: '2000-01-01T00:00:00Z',
+    });
+
+    const event = await readResponse(response, 200);
+
+    assert.deepEqual(event, {
+      ...original,
+      event_code: 'UPDATED-EVENT',
+      name: 'Updated Conference',
+      venue: 'Mumbai',
+      category: 'workshop',
+      starts_at: startsAt,
+      ticket_price: '300.25',
+      seats_available: 80,
+      updated_at: event.updated_at,
+    });
+
+    assert(Date.parse(event.updated_at) > Date.parse(original.updated_at));
+    assert.deepEqual(await readEvent(original.id), event);
+  });
+
+  await context.test('allows partial updates and a zero price', async () => {
+    const before = await readEvent(original.id);
+    const response = await updateEvent(original.id, { event_code: 'updated-event', ticket_price: 0 });
+
+    const event = await readResponse(response, 200);
+
+    assert.deepEqual(event, { ...before, ticket_price: '0.00', updated_at: event.updated_at });
+  });
+
+  await context.test('rejects duplicate codes without saving changes', async () => {
+    const before = await readEvent(original.id);
+    const response = await updateEvent(original.id, { event_code: ' search-a ', name: 'Must not change' });
+
+    assert.deepEqual(await readResponse(response, 409), { message: 'Event code is already in use' });
+    assert.deepEqual(await readEvent(original.id), before);
+  });
+
+  await context.test('returns 404 for missing or deleted events', async () => {
+    const deleted = await client.query("SELECT id FROM events WHERE event_code = 'SEARCH-DELETED'");
+    const id = deleted.rows[0].id;
+    const before = await readEvent(id);
+
+    for (const eventId of [randomUUID(), id]) {
+      const response = await updateEvent(eventId, { name: 'Changed' });
+
+      assert.deepEqual(await readResponse(response, 404), { message: 'Event not found' });
+    }
+
+    assert.deepEqual(await readEvent(id), before);
+  });
+
+  await context.test('rejects empty updates and invalid fields or IDs', async () => {
+    const before = await readEvent(original.id);
+
+    for (const body of [
+      {},
+      { total_seats: 200 },
+      { unexpected: 'value' },
+      { event_code: ' ' },
+      { event_code: 'A'.repeat(51) },
+      { name: ' ' },
+      { name: 'A'.repeat(201) },
+      { venue: null },
+      { category: ' ' },
+      { starts_at: 'invalid' },
+      { starts_at: '2030-02-30T10:00:00Z' },
+      { starts_at: new Date(Date.now() - 1000).toISOString() },
+      { ticket_price: -1 },
+      { ticket_price: 1.234 },
+      { ticket_price: 10000000000 },
+      { ticket_price: '100' },
+    ]) {
+      const response = await updateEvent(original.id, body);
+
+      assert.equal((await readResponse(response, 400)).message, 'Validation failed');
+    }
+
+    const invalidId = await updateEvent('invalid-id', { name: 'Changed' });
+
+    assert.equal(invalidId.status, 400);
+    assert.equal((await invalidId.json()).errors[0].field, 'id');
+    assert.deepEqual(await readEvent(original.id), before);
+  });
+
+  await context.test('prevents duplicate codes during concurrent updates', async () => {
+    const other = await postEvent({ ...eventInput, event_code: 'UPDATE-SECOND' });
+    const event = await readResponse(other, 201);
+
+    const responses = await Promise.all([
+      updateEvent(original.id, { event_code: 'UPDATE-SHARED' }),
+      updateEvent(event.id, { event_code: 'update-shared' }),
+    ]);
+
+    assert.deepEqual(responses.map((response) => response.status).sort(), [200, 409]);
+    await Promise.all(responses.map((response) => response.json()));
+
+    const result = await client.query(
+      'SELECT count(*) FROM events WHERE event_code = $1',
+      ['UPDATE-SHARED'],
+    );
+
+    assert.equal(result.rows[0].count, '1');
   });
 });
