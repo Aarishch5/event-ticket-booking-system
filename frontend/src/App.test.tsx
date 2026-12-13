@@ -27,7 +27,8 @@ function send(name = 'Log in') {
 }
 
 function reply(data: unknown, status = 200) {
-  const mock = vi.fn().mockResolvedValue(Response.json(data, { status }));
+  const mock = vi.fn().mockResolvedValueOnce(Response.json(data, { status }))
+    .mockImplementation(async () => Response.json({ events: [] }));
 
   vi.stubGlobal('fetch', mock);
 
@@ -46,7 +47,10 @@ function Check() {
   );
 }
 
-beforeEach(() => sessionStorage.clear());
+beforeEach(() => {
+  sessionStorage.clear();
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => Response.json({ events: [] })));
+});
 afterEach(() => vi.useRealTimers());
 
 describe('authentication', () => {
@@ -125,12 +129,13 @@ describe('authentication', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it('keeps the user signed in after a reload', () => {
+  it('keeps the user signed in after a reload', async () => {
     sessionStorage.setItem('session', JSON.stringify(session()));
     open('/events');
 
     expect(screen.getByRole('heading', { name: 'Upcoming events' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Log out' })).toBeInTheDocument();
+    await screen.findByText('No events found.');
   });
 
   it('sends the token and signs out when the server rejects it', async () => {
@@ -179,6 +184,7 @@ describe('authentication', () => {
 
   it('logs out when the token expires', () => {
     vi.useFakeTimers();
+    vi.stubGlobal('fetch', vi.fn().mockReturnValue(new Promise(() => {})));
     sessionStorage.setItem('session', JSON.stringify(session('user', 2)));
     open('/events');
 

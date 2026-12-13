@@ -4,6 +4,7 @@ import { Auth } from './components/Auth';
 import { Guard } from './components/Guard';
 import { Layout } from './components/Layout';
 import { Home } from './pages/Home';
+import { Events } from './pages/Events';
 import { Login } from './pages/Login';
 import { Page } from './pages/Page';
 
@@ -17,7 +18,7 @@ export function App() {
           <Route path="register" element={<Login key="register" register />} />
 
           <Route element={<Guard />}>
-            <Route path="events" element={<Page title="Upcoming events" />} />
+            <Route path="events" element={<Events />} />
             <Route path="bookings" element={<Page title="My bookings" />} />
           </Route>
 
