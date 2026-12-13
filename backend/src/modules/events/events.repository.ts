@@ -84,6 +84,18 @@ export async function increaseSeats(id: string, seats: number) {
   return result.rows[0] ?? null;
 }
 
+export async function softDeleteEvent(id: string) {
+  const result = await pool.query(
+    `UPDATE events
+     SET deleted_at = now(), updated_at = now()
+     WHERE id = $1 AND deleted_at IS NULL
+     RETURNING id`,
+    [id],
+  );
+
+  return result.rows[0] ?? null;
+}
+
 export async function findEvents(filters: SearchEventsInput, offset: number) {
   const conditions = [
     'starts_at > now()',

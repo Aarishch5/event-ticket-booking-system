@@ -2,7 +2,14 @@ import { DatabaseError } from 'pg';
 
 import { AppError } from '../../utils/app-error.js';
 
-import { insertEvent, findEvents, saveEvent, increaseSeats } from './events.repository.js';
+import {
+  insertEvent,
+  findEvents,
+  saveEvent,
+  increaseSeats,
+  softDeleteEvent,
+} from './events.repository.js';
+
 import type { CreateEventInput, SearchEventsInput, UpdateEventInput } from './events.schema.js';
 
 export async function createEvent(data: CreateEventInput, userId: string) {
@@ -19,6 +26,14 @@ export async function getEvents(filters: SearchEventsInput) {
   const offset = (filters.page - 1) * filters.limit;
 
   return findEvents(filters, offset);
+}
+
+export async function deleteEvent(id: string) {
+  const event = await softDeleteEvent(id);
+
+  if (!event) {
+    throw new AppError(404, 'Event not found');
+  }
 }
 
 export async function updateEvent(id: string, data: UpdateEventInput) {

@@ -944,4 +944,68 @@ test('database and API', async (context) => {
     assert.equal(event.seats_available, before.seats_available + 30);
   });
 
+  function deleteEvent(id: string, token = adminToken) {
+    return request(`${url}/api/events/${id}`, 'DELETE', undefined, token);
+  }
+
+  await context.test('only admins can delete events', async () => {
+    const before = await readEvent(original.id);
+
+    for (const [token, status] of [['', 401], ['invalid-token', 401], [userToken, 403]] as const) {
+      await readResponse(await deleteEvent(original.id, token), status);
+    }
+
+    assert.deepEqual(await readEvent(original.id), before);
+  });
+
+  await context.test('rejects invalid or missing events when deleting', async () => {
+    const invalid = await deleteEvent('invalid-id');
+
+    assert.equal((await readResponse(invalid, 400)).errors[0].field, 'id');
+
+    assert.deepEqual(await readResponse(await deleteEvent(randomUUID()), 404), {
+      message: 'Event not found',
+    });
+  });
+
+  await context.test('soft deletes an event and hides it from results', async () => {
+    const input = {
+      ...eventInput,
+      event_code: 'DELETE-EVENT',
+      name: 'Event to delete',
+    };
+
+    const event = await readResponse(await postEvent(input), 201);
+
+    const response = await deleteEvent(event.id);
+
+    assert.deepEqual(await readResponse(response, 200), {
+      message: 'Event deleted successfully',
+    });
+
+    const saved = await readEvent(event.id);
+
+    assert(saved.deleted_at);
+    assert.equal(saved.updated_at, saved.deleted_at);
+
+    assert.deepEqual(saved, {
+      ...event,
+      deleted_at: saved.deleted_at,
+      updated_at: saved.updated_at,
+    });
+
+    const listed = await readResponse(await getEvents('?limit=100'), 200);
+    const searched = await readResponse(await searchEvents({ name: input.name }), 200);
+
+    assert(!listed.events.some((item: { id: string }) => item.id === event.id));
+    assert.deepEqual(searched.events, []);
+
+    await readResponse(await deleteEvent(event.id), 404);
+    await readResponse(await updateEvent(event.id, { name: 'Changed' }), 404);
+    await readResponse(await addSeats(event.id, { seats: 10 }), 404);
+    await readResponse(await postEvent(input), 409);
+
+    assert.deepEqual(await readEvent(event.id), saved);
+  });
+
 });
