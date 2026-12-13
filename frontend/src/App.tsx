@@ -19,12 +19,12 @@ export function App() {
           <Route path="register" element={<Login key="register" register />} />
 
           <Route element={<Guard />}>
-            <Route path="events" element={<Events />} />
+            <Route path="events" element={<Events key="events" />} />
             <Route path="bookings" element={<Bookings />} />
           </Route>
 
           <Route element={<Guard admin />}>
-            <Route path="admin" element={<Events admin />} />
+            <Route path="admin" element={<Events key="admin" admin />} />
           </Route>
 
           <Route path="*" element={<Page title="Page not found" description="Check the URL or return home." />} />

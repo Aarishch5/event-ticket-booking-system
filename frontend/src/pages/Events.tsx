@@ -21,6 +21,7 @@ const fields = [
 export function Events({ admin = false }: { admin?: boolean }) {
   const { request } = useAuth();
   const [params, setParams] = useSearchParams();
+
   const [events, setEvents] = useState<Event[] | null>(null);
   const [error, setError] = useState('');
   const [formError, setFormError] = useState('');
@@ -43,6 +44,7 @@ export function Events({ admin = false }: { admin?: boolean }) {
 
   useEffect(() => {
     const controller = new AbortController();
+
     setEvents(null);
     setError('');
 
@@ -96,7 +98,13 @@ export function Events({ admin = false }: { admin?: boolean }) {
 
   return (
     <>
-      <h1 className="mb-6 text-3xl font-bold">{admin ? 'Manage events' : 'Upcoming events'}</h1>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-3xl font-bold">{admin ? 'Manage events' : 'Upcoming events'}</h1>
+
+        <button className="button-secondary" disabled={!events && !error} onClick={() => setRetry(retry + 1)}>
+          {error ? 'Retry' : 'Refresh'}
+        </button>
+      </div>
 
       {admin && <div className="mb-6"><Manage refresh={refresh} /></div>}
 
@@ -127,25 +135,26 @@ export function Events({ admin = false }: { admin?: boolean }) {
 
       {note.message && <p role={note.error ? 'alert' : 'status'} className={`mb-5 rounded-lg p-4 ${note.error ? 'bg-red-50 text-red-700' : 'bg-lime-100 text-ink'}`}>{note.message}</p>}
 
-      {error ? <div role="alert" className="space-y-3 text-red-700">
-        <p>{error}</p>
-        <button className="button-secondary" onClick={() => setRetry(retry + 1)}>Retry</button>
-      </div> : !events ? <p role="status">Loading events…</p> : !events.length ? <p role="status">No events found.</p> : (
-        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-          {events.map((event) => (
-            <article key={event.id} className="space-y-3 rounded-xl border border-line bg-white p-5">
-              <p className="text-sm text-muted">{event.category}</p>
-              <h2 className="text-xl font-semibold">{event.name}</h2>
-              <p>{event.venue}</p>
-              <time dateTime={event.starts_at} className="block text-muted">{new Date(event.starts_at).toLocaleString()}</time>
-              <p className="text-lg font-semibold">{money(event.ticket_price)}</p>
-              <p>{event.seats_available ? `${event.seats_available} seats available` : 'Sold out'}</p>
-              <p className="text-sm text-muted">{event.event_code}</p>
-              {admin ? <Manage event={event} refresh={refresh} /> : <Book event={event} refresh={refresh} />}
-            </article>
-          ))}
-        </div>
-      )}
+      {error && <p role="alert" className="text-red-700">{error}</p>}
+
+      {!events && !error && <p role="status">Loading events…</p>}
+
+      {events?.length === 0 && <p role="status">No events found.</p>}
+
+      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+        {events?.map((event) => (
+          <article key={event.id} className="space-y-3 rounded-xl border border-line bg-white p-5">
+            <p className="text-sm text-muted">{event.category}</p>
+            <h2 className="text-xl font-semibold">{event.name}</h2>
+            <p>{event.venue}</p>
+            <time dateTime={event.starts_at} className="block text-muted">{new Date(event.starts_at).toLocaleString()}</time>
+            <p className="text-lg font-semibold">{money(event.ticket_price)}</p>
+            <p>{event.seats_available ? `${event.seats_available} seats available` : 'Sold out'}</p>
+            <p className="text-sm text-muted">{event.event_code}</p>
+            {admin ? <Manage event={event} refresh={refresh} /> : <Book event={event} refresh={refresh} />}
+          </article>
+        ))}
+      </div>
 
       <nav aria-label="Event pages" className="mt-8 flex items-center justify-between gap-3">
         <button className="button-secondary" disabled={page === 1 || !events} onClick={() => move(page - 1)}>Previous</button>

@@ -11,8 +11,13 @@
 
 @layer base {
   body { @apply m-0 min-w-80 bg-paper font-sans text-ink antialiased; }
+  main { overflow-wrap: anywhere; }
+  fieldset, input { min-width: 0; }
+
   :focus-visible { outline: 3px solid #55731b; outline-offset: 4px; }
+  nav a, nav button { @apply inline-flex min-h-11 items-center; }
   nav a[aria-current='page'] { @apply underline underline-offset-4; }
+
   button:not(:disabled) { cursor: pointer; }
   button:disabled { @apply cursor-not-allowed opacity-60; }
 }
@@ -21,6 +26,7 @@
   .button-primary, .button-secondary {
     @apply inline-flex min-h-12 items-center justify-center rounded-lg px-5 py-3 font-semibold text-ink;
   }
+
   .button-primary { @apply bg-accent hover:bg-lime-200; }
   .button-secondary { @apply border border-line bg-white hover:bg-slate-100; }
 }

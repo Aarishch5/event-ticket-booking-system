@@ -89,7 +89,7 @@ export function Bookings() {
 
       {bookings?.length === 0 && <p role="status">No bookings yet. <Link to="/events" className="underline">Browse events</Link></p>}
 
-      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
         {bookings?.map((booking) => {
           const started = Date.parse(booking.starts_at) <= now;
 

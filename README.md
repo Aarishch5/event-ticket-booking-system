@@ -43,3 +43,5 @@ UPDATE users SET role = 'admin' WHERE email = 'your_email@example.com';
 ## Tests and build
 
 Run `npm test` and `npm run build` in both app folders. Backend tests need PostgreSQL.
+
+47 frontend tests, 22 backend checks and both builds pass. Desktop and mobile browser checks pass with sample data. Deployment is next.

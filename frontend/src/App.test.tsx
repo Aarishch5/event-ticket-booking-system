@@ -28,7 +28,7 @@ function send(name = 'Log in') {
 
 function reply(data: unknown, status = 200) {
   const mock = vi.fn().mockResolvedValueOnce(Response.json(data, { status }))
-    .mockImplementation(async () => Response.json({ events: [] }));
+    .mockImplementation(async () => Response.json({ events: [], bookings: [] }));
 
   vi.stubGlobal('fetch', mock);
 
@@ -49,9 +49,59 @@ function Check() {
 
 beforeEach(() => {
   sessionStorage.clear();
-  vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => Response.json({ events: [] })));
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => Response.json({ events: [], bookings: [] })));
 });
+
 afterEach(() => vi.useRealTimers());
+
+it('books tickets, cancels them and refreshes availability across pages', async () => {
+  const data = session();
+  const event = {
+    id: 'event-id', event_code: 'MUSIC', name: 'Live music', venue: 'Town Hall', category: 'concert',
+    starts_at: '2099-06-15T18:00:00Z', ticket_price: '250.50', total_seats: 12, seats_available: 12,
+  };
+  const booking = {
+    ...event, id: 'booking-id', event_name: event.name, tickets: 2,
+    unit_price: event.ticket_price, total_price: '501.00', status: 'confirmed',
+  };
+
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const mock = vi.fn<(url: string, options: RequestInit) => Promise<Response>>();
+
+  for (const body of [
+    data, { events: [event] }, { events: [event] }, booking,
+    { events: [{ ...event, seats_available: 10 }] }, { bookings: [booking] },
+    { ...booking, status: 'cancelled' }, { events: [event] },
+  ]) mock.mockResolvedValueOnce(Response.json(body));
+
+  vi.stubGlobal('fetch', mock);
+  open('/events?category=concert');
+  send();
+
+  await screen.findByText('12 seats available');
+  expect(document.title).toBe('Upcoming events | Evently');
+  expect(screen.getByRole('main')).toHaveFocus();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await screen.findByText('12 seats available');
+  expect(mock).toHaveBeenLastCalledWith('/api/events/search?category=concert&page=1&limit=6', expect.anything());
+
+  fireEvent.change(screen.getByLabelText('Tickets for Live music'), { target: { value: '2' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Book' }));
+  await screen.findByText('10 seats available');
+  expect(screen.getByRole('status')).toHaveTextContent('Booked 2 tickets');
+
+  fireEvent.click(screen.getByRole('link', { name: 'My bookings' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Cancel booking' }));
+  await screen.findByText('Cancelled');
+  expect(document.title).toBe('My bookings | Evently');
+
+  fireEvent.click(screen.getByRole('link', { name: 'Events' }));
+  await screen.findByText('12 seats available');
+  expect(mock.mock.calls.filter(([, options]) => options.method === 'POST').map(([url]) => url)).toEqual([
+    '/api/auth/login', '/api/events/event-id/book', '/api/bookings/booking-id/cancel',
+  ]);
+});
 
 describe('authentication', () => {
   it('asks visitors to log in before viewing events', async () => {

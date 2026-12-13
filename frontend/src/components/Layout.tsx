@@ -1,9 +1,18 @@
-import { Link, NavLink, Outlet } from 'react-router';
+import { useEffect } from 'react';
+import { Link, NavLink, Outlet, useLocation } from 'react-router';
 
 import { useAuth } from './Auth';
 
 export function Layout() {
   const { user, logout } = useAuth();
+  const { pathname } = useLocation();
+
+  useEffect(() => {
+    const main = document.getElementById('main-content');
+
+    document.title = `${main?.querySelector('h1')?.textContent || 'Events'} | Evently`;
+    main?.focus();
+  }, [pathname]);
 
   return (
     <>
