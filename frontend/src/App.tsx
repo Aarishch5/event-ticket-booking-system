@@ -1,13 +1,13 @@
-import { Route, Routes } from 'react-router';
+import { Route, Routes } from "react-router";
 
-import { Auth } from './components/Auth';
-import { Guard } from './components/Guard';
-import { Layout } from './components/Layout';
-import { Home } from './pages/Home';
-import { Events } from './pages/Events';
-import { Bookings } from './pages/Bookings';
-import { Login } from './pages/Login';
-import { Page } from './pages/Page';
+import { Auth } from "./components/Auth";
+import { Guard } from "./components/Guard";
+import { Layout } from "./components/Layout";
+import { Home } from "./pages/Home";
+import { Events } from "./pages/Events";
+import { Bookings } from "./pages/Bookings";
+import { Login } from "./pages/Login";
+import { Page } from "./pages/Page";
 
 export function App() {
   return (
@@ -27,7 +27,15 @@ export function App() {
             <Route path="admin" element={<Events key="admin" admin />} />
           </Route>
 
-          <Route path="*" element={<Page title="Page not found" description="Check the URL or return home." />} />
+          <Route
+            path="*"
+            element={
+              <Page
+                title="Page not found"
+                description="Check the URL or return home."
+              />
+            }
+          />
         </Route>
       </Routes>
     </Auth>
