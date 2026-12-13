@@ -1150,4 +1150,78 @@ test('database and API', async (context) => {
     }
   });
 
+  function myBookings(token: string, query = '') {
+    return request(`${url}/api/bookings/me${query}`, 'GET', undefined, token);
+  }
+
+  await context.test('requires login to view bookings', async () => {
+    for (const token of ['', 'invalid-token']) {
+      await readResponse(await myBookings(token), 401);
+    }
+  });
+
+  const account = await readResponse(await register({
+    name: 'Booking Reader',
+    email: 'reader@example.com',
+    password,
+  }), 201);
+
+  await context.test('returns an empty list for a user without bookings', async () => {
+    assert.deepEqual(await readResponse(await myBookings(account.token), 200), {
+      bookings: [],
+    });
+  });
+
+  await context.test('lists only own bookings with event details and saved prices', async () => {
+    const first = await bookingEvent('MY-BOOKINGS-OLD');
+    const second = await bookingEvent('MY-BOOKINGS-NEW');
+
+    const older = await readResponse(await bookEvent(first.id, { tickets: 2 }, account.token), 201);
+    const newer = await readResponse(await bookEvent(second.id, { tickets: 1 }, account.token), 201);
+
+    await readResponse(await bookEvent(second.id, { tickets: 1 }, adminToken), 201);
+
+    await client.query(
+      `UPDATE bookings
+       SET status = 'cancelled',
+           cancelled_at = now(),
+           booked_at = '2000-01-01'
+       WHERE id = $1`,
+      [older.id],
+    );
+
+    await client.query(
+      `UPDATE events
+       SET seats_available = total_seats,
+           starts_at = now(),
+           deleted_at = now()
+       WHERE id = $1`,
+      [first.id],
+    );
+
+    await readResponse(await updateEvent(second.id, { ticket_price: 999 }), 200);
+
+    const response = await myBookings(account.token, `?user_id=${admin.rows[0].id}`);
+    const { bookings } = await readResponse(response, 200);
+
+    assert.deepEqual(bookings.map((booking: { id: string }) => booking.id), [newer.id, older.id]);
+    assert(bookings.every((booking: { user_id: string }) => booking.user_id === account.user.id));
+
+    assert.equal(bookings[0].event_code, second.event_code);
+    assert.equal(bookings[0].event_name, second.name);
+    assert.equal(bookings[0].venue, second.venue);
+    assert.equal(bookings[0].category, second.category);
+    assert.equal(bookings[0].starts_at, second.starts_at);
+
+    assert.equal(bookings[0].unit_price, '250.50');
+    assert.equal(bookings[0].total_price, '250.50');
+    assert.equal(bookings[1].total_price, '501.00');
+    assert.equal(bookings[1].status, 'cancelled');
+
+    const other = await readResponse(await myBookings(adminToken), 200);
+
+    assert(other.bookings.length > 0);
+    assert(other.bookings.every((booking: { user_id: string }) => booking.user_id === admin.rows[0].id));
+  });
+
 });

@@ -3,7 +3,11 @@ import { DatabaseError } from 'pg';
 import { pool } from '../../db/pool.js';
 import { AppError } from '../../utils/app-error.js';
 import { lockEvent, decreaseSeats } from '../events/events.repository.js';
-import { insertBooking } from './bookings.repository.js';
+import { insertBooking, findUserBookings } from './bookings.repository.js';
+
+export async function getUserBookings(userId: string) {
+  return findUserBookings(userId);
+}
 
 export async function bookEvent(eventId: string, userId: string, tickets: number) {
   const client = await pool.connect();

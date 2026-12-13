@@ -1,5 +1,7 @@
 import type { PoolClient } from 'pg';
 
+import { pool } from '../../db/pool.js';
+
 interface Booking {
   id: string;
   user_id: string;
@@ -12,6 +14,28 @@ interface Booking {
   status: 'confirmed' | 'cancelled';
   booked_at: Date;
   cancelled_at: Date | null;
+}
+
+interface UserBooking extends Booking {
+  event_code: string;
+  event_name: string;
+  venue: string;
+  category: string;
+  starts_at: Date;
+}
+
+export async function findUserBookings(userId: string) {
+  const result = await pool.query<UserBooking>(
+    `SELECT b.*, e.event_code, e.name AS event_name,
+            e.venue, e.category, e.starts_at
+     FROM bookings b
+     JOIN events e ON e.id = b.event_id
+     WHERE b.user_id = $1
+     ORDER BY b.booked_at DESC, b.id DESC`,
+    [userId],
+  );
+
+  return result.rows;
 }
 
 export async function insertBooking(
