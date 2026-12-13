@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Events } from './Events';
+import { ApiError } from '../lib/api';
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }));
 vi.mock('../components/Auth', () => ({ useAuth: () => ({ request }) }));
@@ -22,6 +23,7 @@ function change(label: string, value: string) {
 
 beforeEach(() => {
   request.mockReset().mockResolvedValue({ events: [] });
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
 });
 
 describe('events', () => {
@@ -99,17 +101,6 @@ describe('events', () => {
     expect(screen.getByRole('button', { name: 'Previous' })).toBeEnabled();
   });
 
-  it('shows a request error and retries', async () => {
-    request.mockRejectedValueOnce(new Error('Network unavailable'));
-    open();
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load events. Please try again.');
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-
-    expect(await screen.findByText('No events found.')).toBeInTheDocument();
-    expect(request).toHaveBeenCalledTimes(2);
-  });
-
   it('ignores an older request after the filters change', async () => {
     let finish!: (data: { events: typeof event[] }) => void;
     request.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
@@ -123,5 +114,33 @@ describe('events', () => {
     await act(async () => { finish({ events: [event] }); });
 
     expect(screen.queryByText('Live music')).not.toBeInTheDocument();
+  });
+
+  it.each(['success', 'conflict', 'refresh error'])('refreshes seats after booking: %s', async (result) => {
+    request.mockResolvedValueOnce({ events: [event] });
+
+    if (result === 'conflict') request.mockRejectedValueOnce(new ApiError('Not enough seats available', 409));
+    else request.mockResolvedValueOnce({ id: 'booking-id', tickets: 2, total_price: '501.00' });
+
+    if (result === 'refresh error') request.mockRejectedValueOnce(new Error('Offline'));
+    else request.mockResolvedValueOnce({ events: [{ ...event, seats_available: result === 'conflict' ? 0 : 10 }] });
+
+    open('/events?category=concert');
+    await screen.findByText('Live music');
+    change('Tickets for Live music', '2');
+    fireEvent.click(screen.getByRole('button', { name: 'Book' }));
+
+    const message = result === 'conflict' ? 'Not enough seats available' : 'Booked 2 tickets for Live music. Total: ₹501.00. Reference: booking-id.';
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+    expect(request.mock.calls[2][0]).toBe('/events/search?category=concert&page=1&limit=6');
+
+    if (result === 'refresh error') {
+      expect(await screen.findByRole('alert')).toHaveTextContent('Could not load events.');
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(await screen.findByText('No events found.')).toBeInTheDocument();
+    } else {
+      expect(await screen.findByText(result === 'conflict' ? 'Sold out' : '10 seats available')).toBeInTheDocument();
+    }
   });
 });

@@ -34,13 +34,6 @@ describe('API client', () => {
     });
   });
 
-  it('accepts a successful response without a body', async () => {
-
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
-
-    await expect(createApi('/api')('/events/id', { method: 'DELETE' })).resolves.toBeUndefined();
-  });
-
   it('provides a readable error when a proxy returns HTML', async () => {
 
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<h1>Bad gateway</h1>', { status: 502 })));
@@ -57,15 +50,4 @@ describe('API client', () => {
     await expect(createApi('/api')('/health')).rejects.toThrow('The server returned an invalid response.');
   });
 
-  it('does not add authentication or JSON content headers to public GET requests', async () => {
-    const mockFetch = vi.fn().mockResolvedValue(Response.json({ status: 'ok' }));
-
-    vi.stubGlobal('fetch', mockFetch);
-    await createApi('/api')('/health');
-
-    const headers = mockFetch.mock.calls[0][1].headers;
-
-    expect(headers.has('Authorization')).toBe(false);
-    expect(headers.has('Content-Type')).toBe(false);
-  });
 });

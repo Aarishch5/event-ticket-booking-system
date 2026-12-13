@@ -2,7 +2,9 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router';
 
 import { useAuth } from '../components/Auth';
+import { Book } from '../components/Book';
 import { ApiError } from '../lib/api';
+import { money } from '../lib/money';
 
 type Event = {
   id: string;
@@ -32,6 +34,7 @@ export function Events() {
   const [error, setError] = useState('');
   const [formError, setFormError] = useState('');
   const [retry, setRetry] = useState(0);
+  const [note, setNote] = useState({ message: '', error: false });
 
   const number = Number(params.get('page') || 1);
   const page = Number.isInteger(number) && number > 0 && number <= 2147483647 ? number : 1;
@@ -95,6 +98,11 @@ export function Events() {
     update(query);
   }
 
+  function refresh(message: string, error = false) {
+    setNote({ message, error });
+    setRetry((retry) => retry + 1);
+  }
+
   return (
     <>
       <h1 className="mb-6 text-3xl font-bold">Upcoming events</h1>
@@ -124,6 +132,8 @@ export function Events() {
         </div>
       </form>
 
+      {note.message && <p role={note.error ? 'alert' : 'status'} className={`mb-5 rounded-lg p-4 ${note.error ? 'bg-red-50 text-red-700' : 'bg-lime-100 text-ink'}`}>{note.message}</p>}
+
       {error ? <div role="alert" className="space-y-3 text-red-700">
         <p>{error}</p>
         <button className="button-secondary" onClick={() => setRetry(retry + 1)}>Retry</button>
@@ -135,9 +145,10 @@ export function Events() {
               <h2 className="text-xl font-semibold">{event.name}</h2>
               <p>{event.venue}</p>
               <time dateTime={event.starts_at} className="block text-muted">{new Date(event.starts_at).toLocaleString()}</time>
-              <p className="text-lg font-semibold">{Number(event.ticket_price).toLocaleString('en-IN', { style: 'currency', currency: 'INR' })}</p>
+              <p className="text-lg font-semibold">{money(event.ticket_price)}</p>
               <p>{event.seats_available ? `${event.seats_available} seats available` : 'Sold out'}</p>
               <p className="text-sm text-muted">{event.event_code}</p>
+              <Book event={event} refresh={refresh} />
             </article>
           ))}
         </div>

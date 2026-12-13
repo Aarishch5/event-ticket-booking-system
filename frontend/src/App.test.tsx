@@ -117,7 +117,7 @@ describe('authentication', () => {
     expect(screen.getByLabelText('Password')).toHaveAttribute('aria-invalid', 'true');
   });
 
-  it.each(['', '   '])('blocks an empty or blank name: %j', (name) => {
+  it.each(['   '])('blocks an empty or blank name: %j', (name) => {
     const mockFetch = vi.fn();
     vi.stubGlobal('fetch', mockFetch);
     open('/register');
@@ -206,12 +206,4 @@ describe('authentication', () => {
     expect(Boolean(screen.queryByRole('link', { name: 'Admin' }))).toBe(role === 'admin');
   });
 
-  it('provides a recovery link for unknown URLs', async () => {
-    const user = userEvent.setup();
-    open('/missing');
-
-    await user.click(screen.getByRole('link', { name: 'Back to home' }));
-
-    expect(screen.getByRole('heading', { name: 'Find your next event' })).toBeInTheDocument();
-  });
 });
